@@ -36,6 +36,10 @@ BENCH_NAMES = ("loop", "now_us", "now_ms", "IR", "ATB", "TS_SEL", "message_ram",
 IRQ_NAMES = ("Sync0", "PDI", "ECAT_1ms", "GPTMR2", "GPTMR2_periodic", "GPTMR2_gap",
              "MCAN0", "MCAN1", "MCAN2", "MCAN3", "MTIMER")
 PROFILE_DUMPS = {
+    "batch_return_us": ("_ZN3dcu3app19gateway_application6detail12_GLOBAL__N_1L15batch_return_usE", 4),
+    "owners_bound_us": ("_ZN3dcu3app19gateway_application6detail12_GLOBAL__N_1L15owners_bound_usE", 4),
+    "warmup_latches": ("warmup_latches", 16 * 20),
+    "warmup_clock": ("warmup_clock", 4),
     "preop_profile": ("preop_profile", 16 + 16 * len(BENCH_NAMES)),
     "profile_shot": ("profile_shot", 36),
     "irq_profile": ("irq_profile", 2 * len(IRQ_NAMES) * 16),
@@ -66,10 +70,18 @@ def remote(args, path, mode, manifest, timeout):
     python = shlex.join(["/usr/bin/python3", "-u", "-", mode, json.dumps(manifest)])
     command = f"cd -- {shlex.quote(args.rk_repo)} && "
     command += ("source /opt/ros/humble/setup.bash && source ./env.sh && "
+                "export PYTHONPATH=\"$PWD/build/src/protocols/my_ros2_proto/rosidl_generator_py:${PYTHONPATH:-}\" "
+                "LD_LIBRARY_PATH=\"$PWD/build:$PWD/build/src/protocols/my_ros2_proto/rosidl_generator_py/my_ros2_proto:${LD_LIBRARY_PATH:-}\" && "
                 f"export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID={args.ros_domain} && exec {python}")
     cmd = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
            "--", args.rk, "bash -c " + shlex.quote(command)]
-    return log_command(path, cmd, timeout, (SCRIPTS / "rk_once.py").read_bytes())
+    program = (SCRIPTS / "rk_once.py").read_bytes()
+    if mode == "shot":
+        source = (SCRIPTS / "warmup_gate.cc").read_text()
+        if args.direct_sm3:
+            source = "#define DCU_CAPTURE_SM3 1\n" + source
+        program = (f"CAPTURE_SM3 = {args.direct_sm3!r}\nWARMUP_SOURCE = {source!r}\n").encode() + program
+    return log_command(path, cmd, timeout, program)
 
 
 def locate_symbols(image, dumps):
@@ -120,11 +132,14 @@ def protected_server(args, run, expected_sha):
 
 
 def gdb(image, log, commands):
-    cmd = [ROOT / "scripts/gdb.sh", "-q", "-batch", image,
-           "-ex", "set pagination off", "-ex", "target remote localhost:3333"]
-    for action in [*commands, "disconnect"]:
-        cmd.extend(("-ex", action))
-    return log_command(log, cmd, 35, cwd=log.parent)
+    # A sourced command file stops on a failed attach. Separate -ex commands
+    # can continue and dump the ELF's zero-filled BSS instead of target RAM.
+    script = log.with_suffix(".gdb")
+    script.write_text("\n".join(["set pagination off", "target remote localhost:3333",
+                                  *commands, "disconnect", "echo DCU_GDB_COMPLETE\\n", ""]))
+    cmd = [ROOT / "scripts/gdb.sh", "-q", "-batch", image, "-x", script]
+    rc = log_command(log, cmd, 35, cwd=log.parent)
+    return rc or int("DCU_GDB_COMPLETE" not in log.read_text(errors="replace").splitlines())
 
 
 def snapshot(image, symbols, run):
@@ -182,6 +197,37 @@ def irq_results(run, shot):
                 strict_prepare_us=prep if prepared else None, strict_esc_write_us=write if written else None)
 
 
+def warmup_results(run, command, epoch=None, tick_hz=None):
+    records = evidence_value((run / "one-shot.log").read_text(errors="replace"), "warmup_before_mit")
+    require(len(records) == 10, "need the ten immediate acknowledged empty PDOs")
+    hpm = list(struct.iter_unpack("<5I", (run / "warmup_latches.bin").read_bytes())) if epoch is not None else None
+    result = []
+    wire_tagged = len(records[0]) == 8
+    if (run / "wire-n1-required").exists():
+        require(wire_tagged, "missing returned LRW identity")
+    # At queue(MIT), the most recent completed LRW is MIT-1. It confirms MIT-2.
+    distance = 11 if wire_tagged else 10
+    for i, record in enumerate(records):
+        require(len(record) == (8 if wire_tagged else 4), "inconsistent empty LRW evidence")
+        seq, accepted, publish, wkc = record[:4]
+        require(seq == accepted == ((command - distance + i) & MASK32) and wkc == 3 and
+                (not i or publish == ((records[i-1][2] + 1) & MASK32)), "broken empty PDO window")
+        row = dict(command=seq, accepted=accepted, sm3_publish=publish, wkc=wkc)
+        if wire_tagged:
+            wire, send, next_send, processed = record[4:]
+            require(wire == ((seq + 1) & MASK32), "ack not in wire N+1")
+            row.update(returned_lrw=wire, rk_send_us=send, rk_n1_send_us=next_send, rk_n1_process_us=processed)
+        if hpm is not None:
+            expected = (epoch - distance + i) & MASK32
+            tag, wire, ready, sync, ticks = hpm[expected % 16]
+            require((tag, wire) == (expected, seq) and tick_hz, "HPM/RK warmup identities do not match")
+            row.update(epoch=tag, hpm_ready_us=ready, hpm_sync_us=sync, sm2_lead_us=((sync-ready+2**31) & MASK32)-2**31,
+                       latch_to_acquire_us=ticks * 1e6 / tick_hz)
+            require(row["sm2_lead_us"] >= 0, "SM2 arrived after the assigned Sync0 latch")
+        result.append(row)
+    return result
+
+
 def report(run, layout_file):
     axes = json.loads(layout_file.read_bytes())["axes"]
     require(len(axes) == 13 and len({a["slot"] for a in axes}) == 13, "invalid 13-axis contract")
@@ -190,8 +236,11 @@ def report(run, layout_file):
     matches = MIT_LOG.findall(log)
     require(len(matches) == 1, "missing or ambiguous RK N+1 evidence")
     batches, n1, sequence, accepted, requested, fresh = [int(s, 0) for s in matches[0]]
-    require(requested == required_mask, "RK requested axis mask differs from the contract")
+    warmup_required = (run / "warmup-required").exists() or "warmup_before_mit " in log
     publications = evidence_value(log, "application_publications")
+    if publications == 0 and batches == 0:
+        raise RuntimeError("RK stopped before MIT publication; no business timing or N+1 sample")
+    require(requested == required_mask, "RK requested motor mask differs from the contract")
     process_exit = evidence_value(log, "process_exit")
     initial, final = (evidence_value(log, k) for k in ("preop_epoch", "final_epoch"))
     before, after = (evidence_value(log, k) for k in ("before", "after"))
@@ -207,7 +256,10 @@ def report(run, layout_file):
     period, advance = pipeline[15:17]
     require(pipeline[14] == 2_000_000 and period == 2000 and advance < period,
             "invalid HPM period or advance")
-    cutoff = period - max(advance, 400)
+    # Archived runs before the 218-us RK target used a 400-us strict advance.
+    recorded = run / "strict-sm3-advance-us"
+    strict_advance = int(recorded.read_text()) if recorded.exists() else 400
+    cutoff = period - max(advance, strict_advance)
     require(cutoff > 0 and all(row[0] == sequence and row[2] == rows[0][2] for row in rows),
             "HPM samples are not bound to the same RK command")
     sync = (rows[0][2] - cutoff) & MASK32
@@ -238,9 +290,42 @@ def report(run, layout_file):
         "verdict": "PASS" if passed else "FAIL", "command": sequence, "accepted_n1": accepted,
         "fresh_mask": hex(fresh), "required_mask": hex(required_mask), "tx_deltas": deltas,
         "sync0_us": sync, "cutoff_us": cutoff, "axes_on_time": on_time,
+        "normal_advance_us": advance, "strict_advance_us": strict_advance,
         "strict_sm3_count": latency[1], "strict_sm3_end_us": end,
         "hpm_faults": hex(pipeline[12]), "axes": samples,
     }
+    if warmup_required:
+        epoch = tick_hz = None
+        if (run / "profile_shot.bin").exists() or (run / "irq-profile-required").exists():
+            epoch = irq_results(run, result)["epoch"]
+            tick_hz, = struct.unpack("<I", (run / "warmup_clock.bin").read_bytes())
+        result["verified_empty_cycles"] = len(warmup_results(run, sequence, epoch, tick_hz))
+        if (run / "latch-deadline-required").exists():
+            import preview_phases
+            preview = preview_result(run, result, irq_results(run, result))
+            phases = preview_phases.summarize((run / "preview_phases.bin").read_bytes(), preview,
+                                              preop_results(run)["cpu_hz"])
+            passed = passed and phases["all_three_within_60_us"]
+            result["all_three_within_60_us_from_latch"] = phases["all_three_within_60_us"]
+            result["verdict"] = "PASS" if passed else "FAIL"
+    if (run / "direct-sm3-required").exists():
+        sample = (run / "sm3_sample.bin").read_bytes()
+        tag, size, parts, early, committed = struct.unpack_from("<5I", sample)
+        lrw, encoded = evidence_value(log, "wire_sm3")
+        wire = bytes.fromhex(encoded)
+        reference = sample[20:20 + size]
+        comparable = bool(committed == 1 and tag == irq_results(run, result)["epoch"]
+                          and lrw == ((sequence + 1) & MASK32)
+                          and len(reference) == len(wire) == size and size >= 8)
+        differences = sum(a != b for a, b in zip(reference, wire)) if comparable else None
+        wire_ack = struct.unpack_from("<I", wire, 4)[0] if len(wire) >= 8 else None
+        identical = comparable and differences == 0
+        result["direct_sm3"] = dict(epoch=tag, size_bytes=size, staged_fragments=parts,
+                                    early_bytes=early, committed=bool(committed), lrw=lrw,
+                                    wire_accepted=wire_ack, differing_bytes=differences,
+                                    identical=identical if comparable else None)
+        passed = passed and identical and wire_ack == sequence
+        result["verdict"] = "PASS" if passed else "FAIL"
     print(json.dumps(result, indent=2))
     return passed
 
@@ -275,20 +360,35 @@ def preview_result(run, verdict, irq):
 
 
 def run_shot(args):
+    import timing_report
+
     build = ROOT / "build" / args.preset
     contract = build / "firmware/profile-contract/protocol/ethercat"
     elf = build / "output/dcu.elf"
     profiling = args.preset == "hpm-release-irq-profile"
     require(not args.preview_phases or args.step_one, "preview phases require --step-one")
+    require(not args.feedback_phases or profiling, "feedback timing requires the IRQ profiling preset")
+    require(not args.step_three or profiling, "periodic notification counts require the IRQ profiling preset")
+    require(not args.direct_sm3 or profiling, "direct SM3 verification requires the IRQ profiling preset")
+    require(not args.sm3_phases or (args.feedback_phases and args.direct_sm3),
+            "SM3 assembly phases require feedback IRQ tracing and direct SM3 verification")
     require(args.confirm_isolated, "explicit --confirm-isolated is required for any J-Link or live run")
     require(not args.rk.startswith("-"), "invalid SSH host")
     require(Path(args.rk_repo).is_absolute(), "--rk-repo must be an absolute path")
     require(0 <= args.ros_domain <= 101, "--ros-domain must be in 0..101")
     target = ROOT / "artifacts/target"
     target.mkdir(parents=True, exist_ok=True)
-    with (target / ".dcu-board-one-shot.lock").open("a") as lock:
+    with (target / ".dcu-board-one-shot.lock").open("a") as lock, contextlib.ExitStack() as reports:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         run = Path(tempfile.mkdtemp(prefix="board-one-shot-", dir=target))
+        reports.enter_context(timing_report.after_run(run))
+        (run / "warmup-required").touch(exist_ok=False)
+        (run / "wire-n1-required").touch(exist_ok=False)
+        (run / "strict-sm3-advance-us").write_text("280\n")
+        if profiling:
+            (run / "irq-profile-required").touch(exist_ok=False)
+        if args.preview_phases:
+            (run / "latch-deadline-required").touch(exist_ok=False)
         print(f"Evidence: {run}", flush=True)
         if args.build:
             require(log_command(run / "build.log", [sys.executable, ROOT / "scripts/dcu.py", "build",
@@ -297,6 +397,17 @@ def run_shot(args):
         (run / "contract.sha256.json").write_text(json.dumps(manifest, indent=2) + "\n")
         (run / LAYOUT).write_bytes((contract / LAYOUT).read_bytes())
         symbols = locate_symbols(elf, {**DUMPS, **(PROFILE_DUMPS if profiling else {})})
+        if args.direct_sm3:
+            symbols.update(locate_symbols(elf, {"sm3_sample": ("sm3_sample", 20 + 0x430)}))
+            (run / "direct-sm3-required").touch(exist_ok=False)
+        if args.step_three:
+            symbols.update(locate_symbols(elf, {"periodic_delivery": ("periodic_delivery", 24),
+                                                "feedback_stats": ("s_feedback_stats", 4 * 48)}))
+        if args.feedback_phases:
+            import feedback_phases
+            symbols.update(locate_symbols(elf, {"feedback_profile": ("feedback_profile", feedback_phases.SIZE)}))
+            if args.sm3_phases:
+                symbols.update(locate_symbols(elf, {"sm3_phases": ("sm3_phases", 36)}))
         if args.step_one:
             require(profiling, "step one requires the IRQ profiling preset")
             symbols.update(locate_symbols(elf, {"preview_shot": ("preview_shot", 40)}))
@@ -304,10 +415,14 @@ def run_shot(args):
                 import preview_phases
                 symbols.update(locate_symbols(elf, {"preview_phases": ("preview_phases", preview_phases.RECORD_SIZES)}))
         image_sha = sha(elf)
-        require(remote(args, run / "rk-preflight.log", "check", manifest, 30) == 0, "RK preflight failed")
+        if args.start_halted:
+            require(profiling and not args.flash and not args.build,
+                    "halted start requires an already flashed IRQ profiling image")
+        initial_check = "halted" if args.start_halted else "check"
+        require(remote(args, run / "rk-preflight.log", initial_check, manifest, 30) == 0, "RK preflight failed")
         with protected_server(args, run, image_sha) as image:
             require(gdb(image, run / "boot.log", [
-                "monitor hpm5e00.cpu0 configure -event gdb-attach {}",
+                "monitor hpm5e00.cpu0 configure -event gdb-attach {halt}",
                 "monitor hpm5e00.cpu0 configure -event gdb-detach {}",
                 "monitor reset run",
             ]) == 0, "HPM boot failed")
@@ -330,9 +445,39 @@ def run_shot(args):
             require(shot_status == 0, "RK shot stopped; evidence preserved; do not retry automatically")
             with (run / "verdict.json").open("w") as out, contextlib.redirect_stdout(out):
                 passed = report(run, run / LAYOUT)
+            verdict = json.loads((run / "verdict.json").read_bytes())
+            warmup = warmup_results(run, verdict["command"])
             if profiling:
-                irq = irq_results(run, json.loads((run / "verdict.json").read_bytes()))
+                irq = irq_results(run, verdict)
+                # The dispatch sampler uses the board's configured machine timer.
+                timer_hz, = struct.unpack_from("<I", (run / "warmup_clock.bin").read_bytes())
+                warmup = warmup_results(run, verdict["command"], irq["epoch"], timer_hz)
+                (run / "warmup.json").write_text(json.dumps(warmup, indent=2) + "\n")
                 (run / "irq.json").write_text(json.dumps(irq, indent=2) + "\n")
+                if args.step_three:
+                    epoch, sent, skipped = struct.unpack_from("<3I", (run / "periodic_delivery.bin").read_bytes(),
+                                                              (irq["epoch"] & 1) * 12)
+                    require(epoch == irq["epoch"] and sent + skipped == irq["sources"]["GPTMR2_periodic"]["count"],
+                            "periodic notification counts do not match the sampled epoch")
+                    stats = struct.iter_unpack("<12I", (run / "feedback_stats.bin").read_bytes())
+                    gaps = {bus: dict(samples=n, min_gap_us=ticks*1e6/hz, completed_without_eof=missing)
+                            for bus, (hz, n, ticks, missing, *_) in enumerate(stats) if hz and n}
+                    detail = dict(epoch=epoch, periodic_sent=sent, periodic_coalesced=skipped, paced_gaps=gaps)
+                    (run / "step-three.json").write_text(json.dumps(detail, indent=2) + "\n")
+                if args.feedback_phases:
+                    phases = feedback_phases.summarize((run / "feedback_profile.bin").read_bytes(), verdict,
+                                                       irq["epoch"], preop_results(run)["cpu_hz"], IRQ_NAMES,
+                                                       (run / "sm3_phases.bin").read_bytes() if args.sm3_phases else None)
+                    batch_return, = struct.unpack("<I", (run / "batch_return_us.bin").read_bytes())
+                    owners_bound, = struct.unpack("<I", (run / "owners_bound_us.bin").read_bytes())
+                    phases["first_selection"] = feedback_phases.first_selection(
+                        (run / "batch-sample.bin").read_bytes(), verdict, batch_return, owners_bound)
+                    (run / "feedback-phases.json").write_text(json.dumps(phases, indent=2) + "\n")
+                    if args.sm3_phases and all(m["staged"] is not None for m in verdict["axes"]):
+                        samples = (run / "batch-sample.bin").read_bytes()
+                        waits = [feedback_phases.queue_breakdown(samples, verdict, m["bus"], m["can_id"])
+                                 for m in verdict["axes"]]
+                        (run / "queue-waits.json").write_text(json.dumps(waits, indent=2) + "\n")
                 if args.step_one:
                     preview = preview_result(run, json.loads((run / "verdict.json").read_bytes()), irq)
                     (run / "preview.json").write_text(json.dumps(preview, indent=2) + "\n")
@@ -340,7 +485,10 @@ def run_shot(args):
                         phases = preview_phases.summarize((run / "preview_phases.bin").read_bytes(), preview,
                                                          preop_results(run)["cpu_hz"])
                         (run / "preview-phases.json").write_text(json.dumps(phases, indent=2) + "\n")
-                    passed = passed and preview["first_requests_within_60_us"]
+                    else:
+                        passed = passed and preview["first_requests_within_60_us"]
+            else:
+                (run / "warmup.json").write_text(json.dumps(warmup, indent=2) + "\n")
         print(f"{'PASS' if passed else 'FAIL'}: {run / 'verdict.json'}")
         return 0 if passed else 1
 
@@ -354,10 +502,16 @@ def main():
     live.add_argument("--ros-domain", type=int, default=74)
     live.add_argument("--board", type=Path, default=ROOT / "scripts/cfg/board.local.json")
     live.add_argument("--confirm-isolated", action="store_true")
+    live.add_argument("--start-halted", action="store_true",
+                      help="boot the verified, halted HPM before checking the online profile and mappings")
     live.add_argument("--preset", choices=("hpm-release", "hpm-release-irq-profile"), default="hpm-release")
     live.add_argument("--build", action="store_true", help="build hpm-release first")
     live.add_argument("--step-one", action="store_true", help="capture command preview and first request timing")
     live.add_argument("--preview-phases", action="store_true", help="measure preview work and nested interrupt time")
+    live.add_argument("--feedback-phases", action="store_true", help="capture feedback driver and overlapping ISR time")
+    live.add_argument("--step-three", action="store_true", help="capture periodic notification counts and EOF gaps")
+    live.add_argument("--direct-sm3", action="store_true", help="compare the complete N+1 wire image with the HPM reference")
+    live.add_argument("--sm3-phases", action="store_true", help="attribute strict SM3 assembly time and nested IRQs")
     live.add_argument("--flash", action="store_true", help="protected flash; otherwise verify the installed ELF")
     offline = commands.add_parser("report", help="inspect existing evidence without SSH or J-Link")
     offline.add_argument("directory", type=Path)
