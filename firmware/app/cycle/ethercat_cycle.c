@@ -1,4 +1,5 @@
 #include "ethercat_cycle.h"
+#include "irq_cycle_profile.h"
 #include "applInterface.h"
 #include "board.h"
 #include "cfg/ethercat_cycle_policy.h"
@@ -27,6 +28,9 @@ static pdo_pipeline_t pipeline __attribute__((section(".fast_ram.bss")));
 /* These fields alone cross ISR/task ownership; every access is atomic. */
 static dcu_cycle_handoff_t handoff;
 static dcu_cycle_runtime_t runtime;
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+static uint32_t profile_wire_sequence, profile_sync_us;
+#endif
 static dcu_raw_pdo_t raw_pdo;
 
 #if defined(CONFIG_PDO_PHASE_TRACE)
@@ -203,6 +207,9 @@ static void record_timing(const pdo_pipeline_view_t *view)
 
 void dcu_cycle_init(void)
 {
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    __asm volatile("csrci mcountinhibit, 5" ::: "memory"); /* CY and IR, not the other counters. */
+#endif
     (void)pdo_pipeline_configure(&pipeline, 0, 0, 0);
 }
 
@@ -338,6 +345,9 @@ uint16_t dcu_cycle_start_outputs(void)
 
 void dcu_cycle_stop_outputs(void)
 {
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    dcu_profile_stop();
+#endif
     write_handoff(&raw_pdo.enabled, 0);
     if (raw_pdo.configured) intc_set_irq_priority(IRQn_ESC, DCU_IRQ_PDI_PRIORITY);
     raw_pdo.published = false;
@@ -473,6 +483,9 @@ DCU_FAST_CODE void dcu_cycle_sync0_isr(void)
         write_handoff(&handoff.miss_stage_start_us, busy ? read_handoff(&handoff.stage_start_us) : 0U);
     }
     __atomic_fetch_add(&handoff.sync0_pending, 1U, __ATOMIC_RELEASE);
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    dcu_profile_sync(read_handoff(&pipeline.enabled) ? read_handoff(&pipeline.epoch) : 0U);
+#endif
 }
 
 void dcu_cycle_sync1_isr(void)
@@ -575,6 +588,9 @@ static void publish_due(void)
         motor_control_prepare_input();
     }
     uint32_t packed_us = dcu_time_now_us();
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    if (cyclic) dcu_profile_prepare(epoch, packed_us - now_us);
+#endif
 #if defined(CONFIG_PDO_PHASE_TRACE)
     if (sample) sample->pack_end_us = packed_us;
 #endif
@@ -606,6 +622,9 @@ static void publish_due(void)
 #endif
     if (end_us - packed_us > cycle_diagnostics.esc_write_max_us)
         cycle_diagnostics.esc_write_max_us = end_us - packed_us;
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    if (cyclic) dcu_profile_written(epoch, end_us - packed_us, cycle_diagnostics.esc_write_max_us);
+#endif
     if (end_us - now_us > cycle_diagnostics.publish_max_us)
         cycle_diagnostics.publish_max_us = end_us - now_us;
     const bool marked = pdo_pipeline_mark_published(&pipeline, epoch, end_us);
@@ -718,6 +737,10 @@ dcu_cycle_work_t dcu_cycle_service_pdo_can(uint32_t start)
             volatile dcu_pdo_phase_sample_t *sample = sm2 ? NULL : phase_record_latch(&view, start);
             uint32_t output_begin_us = sample ? dcu_time_now_us() : 0U;
 #endif
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+            memcpy(&profile_wire_sequence, view.data, sizeof(profile_wire_sequence));
+            profile_sync_us = view.sync_us;
+#endif
             motor_control_output(view.data);
 #if defined(CONFIG_PDO_PHASE_TRACE)
             if (sample) {
@@ -753,8 +776,13 @@ dcu_cycle_work_t dcu_cycle_service_pdo_can(uint32_t start)
     if (processed && runtime.command_pending) {
         runtime.processed_epoch = runtime.pending_epoch;
         runtime.command_pending = false;
-        if (!sm2 && motor_control_cyclic_feedback_required())
+        if (!sm2 && motor_control_cyclic_feedback_required()) {
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+            dcu_profile_select(runtime.processed_epoch, profile_sync_us, profile_wire_sequence,
+                               cycle_diagnostics.prepare_max_us, cycle_diagnostics.esc_write_max_us);
+#endif
             pdo_pipeline_update_cyclic(&pipeline, runtime.processed_epoch, motor_control_cyclic_feedback_missing());
+        }
     }
     publish_due();
     if (!sm2 && runtime.outputs_running && read_handoff(&pipeline.cyclic_active) &&
@@ -779,6 +807,11 @@ void dcu_cycle_service_ethercat_al(void)
     service_local_sync_recovery();
     if (!runtime.outputs_running && update_idle_input) {
         if (!raw_pdo.configured) motor_control_prepare_input();
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+        if (!raw_pdo.configured && nAlStatus == STATE_PREOP && !bEcatWaitForAlControlRes &&
+            !bEcatInputUpdateRunning)
+            dcu_profile_preop();
+#endif
         if (runtime.configured && !raw_pdo.configured && read_handoff(&handoff.sm2_cycles) && bEcatInputUpdateRunning)
             PDO_InputMapping();
 #if defined(ESC_EEPROM_EMULATION) && ESC_EEPROM_EMULATION

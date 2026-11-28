@@ -252,7 +252,7 @@ def interrupted(signum, _frame):
 
 def main():
     mode, manifest = sys.argv[1:]
-    require(mode in ("check", "shot", "state"), "unknown RK one-shot action")
+    require(mode in ("check", "map", "shot", "state"), "unknown RK one-shot action")
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, interrupted)
     with Path("build/.dcu-board-one-shot.lock").open("a") as lock:
@@ -263,6 +263,8 @@ def main():
             emit("final_al_state", "PREOP")
             return
         cfg, layout, routes = preflight(json.loads(manifest))
+        if mode == "map":
+            verify_preop(layout)
         if mode == "shot":
             shot(cfg, layout, routes)
 

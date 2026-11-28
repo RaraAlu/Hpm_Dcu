@@ -87,6 +87,9 @@ public:
     ParameterReadResult read_parameter(unsigned device, const ParameterRead &, uint32_t now_ms, bool preop);
     bool read_device(unsigned device, motor::MotorFeedback &feedback, motor::MotorDiagnostics &diagnostics) const;
     void prepare_publication(Publication &snapshot);
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    bool profile_stage(unsigned device);
+#endif
     void bind_feedback_writer(FeedbackWriter writer) { feedback_writer_ = writer; }
     bool finish_cyclic_publication(Publication &snapshot);
     void set_neutral_window(uint32_t period_ns, uint32_t cutoff_us);

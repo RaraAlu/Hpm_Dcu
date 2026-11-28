@@ -32,10 +32,16 @@
       "inherits": "hpm-base",
       "displayName": "HPM5E31 Flash XIP Release",
       "cacheVariables": {"CMAKE_BUILD_TYPE": "release"}
+    },
+    {
+      "name": "hpm-release-irq-profile",
+      "inherits": "hpm-release",
+      "cacheVariables": {"CONFIG_IRQ_CYCLE_PROFILE": true}
     }
   ],
   "buildPresets": [
     {"name": "hpm-debug", "configurePreset": "hpm-debug", "jobs": 4},
-    {"name": "hpm-release", "configurePreset": "hpm-release", "jobs": 4}
+    {"name": "hpm-release", "configurePreset": "hpm-release", "jobs": 4},
+    {"name": "hpm-release-irq-profile", "configurePreset": "hpm-release-irq-profile", "jobs": 4}
   ]
 }

@@ -16,9 +16,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 SCRIPTS = Path(__file__).resolve().parent
-BUILD = ROOT / "build/hpm-release"
-CONTRACT = BUILD / "firmware/profile-contract/protocol/ethercat"
-ELF = BUILD / "output/dcu.elf"
 LAYOUT = "\u5468\u671f\u5e03\u5c40.json"
 CONTRACT_FILES = (
     LAYOUT, "dcu_device_pdo.hpp", "dcu_profile_pdo.hpp",
@@ -34,6 +31,15 @@ DUMPS = {
     "cyclic_latency": ("cyclic_latency", LATENCY_FIELDS.size),
 }
 MASK32 = 0xFFFFFFFF
+BENCH_NAMES = ("loop", "now_us", "now_ms", "IR", "ATB", "TS_SEL", "message_ram",
+               "esc_write", "decode", "stage")
+IRQ_NAMES = ("Sync0", "PDI", "ECAT_1ms", "GPTMR2", "GPTMR2_periodic", "GPTMR2_gap",
+             "MCAN0", "MCAN1", "MCAN2", "MCAN3", "MTIMER")
+PROFILE_DUMPS = {
+    "preop_profile": ("preop_profile", 16 + 16 * len(BENCH_NAMES)),
+    "profile_shot": ("profile_shot", 36),
+    "irq_profile": ("irq_profile", 2 * len(IRQ_NAMES) * 16),
+}
 MIT_LOG = re.compile(
     r"Motor MIT: batches=(\d+) n_plus_one=(\d+) seq=(\d+) accepted=(\d+)"
     r" .*?requested=(0x[0-9a-fA-F]+) fresh=(0x[0-9a-fA-F]+)"
@@ -66,11 +72,11 @@ def remote(args, path, mode, manifest, timeout):
     return log_command(path, cmd, timeout, (SCRIPTS / "rk_once.py").read_bytes())
 
 
-def locate_symbols(image):
+def locate_symbols(image, dumps):
     output = sp.check_output([NM, "-S", "--defined-only", image], text=True, timeout=10)
     lines = [line.split() for line in output.splitlines()]
     result = {}
-    for artifact, (symbol, size) in DUMPS.items():
+    for artifact, (symbol, size) in dumps.items():
         matches = [fields for fields in lines if len(fields) == 4 and
                    (fields[3].endswith(symbol) if artifact == "batch-sample" else fields[3] == symbol)]
         require(len(matches) == 1 and int(matches[0][1], 16) == size,
@@ -81,7 +87,7 @@ def locate_symbols(image):
 
 @contextlib.contextmanager
 def protected_server(args, run, expected_sha):
-    cmd = [sys.executable, ROOT / "scripts/dcu.py", "debug-server", "--preset", "hpm-release",
+    cmd = [sys.executable, ROOT / "scripts/dcu.py", "debug-server", "--preset", args.preset,
            "--skip-build", "--board", args.board, "--confirm-target", "RESET_TARGET"]
     if args.flash:
         cmd.append("--flash-first")
@@ -138,6 +144,41 @@ def evidence_value(content, label):
     lines = [line.partition(" ")[2] for line in content.splitlines() if line.startswith(label + " ")]
     require(len(lines) == 1, f"missing or duplicate RK evidence: {label}")
     return json.loads(lines[0])
+
+
+def preop_results(run):
+    data = (run / "preop_profile.bin").read_bytes()
+    done, hz, bus, address = struct.unpack_from("<4I", data)
+    require(done == 1 and hz and address, "PREOP benchmark incomplete; no shot")
+    results = {}
+    for i, (name, row) in enumerate(zip(BENCH_NAMES, struct.iter_unpack("<4I", data[16:]))):
+        n, cycles, instructions, value = row
+        require(n == (1000 if i < 8 else 1) and cycles and instructions, f"incomplete PREOP {name}")
+        if name in ("decode", "stage"):
+            require(value != 0, f"PREOP {name} rejected its input")
+        results[name] = dict(count=n, cycles=cycles, instructions=instructions, value=value,
+                             mean_us=cycles * 1e6 / hz / n, ipc=instructions / cycles)
+    return dict(cpu_hz=hz, bus=bus, esc_offset=hex(address), operations=results)
+
+
+def irq_results(run, shot):
+    epoch, sync, sequence, prepare_max, write_max, prepared, prep, written, write = struct.unpack(
+        "<9I", (run / "profile_shot.bin").read_bytes())
+    require(epoch and sync == shot["sync0_us"] and sequence == shot["command"],
+            "IRQ snapshot does not match the command and Sync0")
+    hz = preop_results(run)["cpu_hz"]
+    rows = list(struct.iter_unpack("<4I", (run / "irq_profile.bin").read_bytes()))
+    sources = {}
+    for i, name in enumerate(IRQ_NAMES):
+        tag, count, total, maximum = rows[(epoch % 2) * len(IRQ_NAMES) + i]
+        if tag != epoch:
+            count = total = maximum = 0
+        sources[name] = dict(count=count, total_cycles=total, max_cycles=maximum,
+                             mean_us=total * 1e6 / hz / count if count else None)
+    require(sources["Sync0"]["count"] == 1, "no unique Sync0 for the selected IRQ epoch")
+    return dict(epoch=epoch, sequence=sequence, sync_us=sync, sources=sources,
+                prepare_max_us=prepare_max, esc_write_max_us=write_max,
+                strict_prepare_us=prep if prepared else None, strict_esc_write_us=write if written else None)
 
 
 def report(run, layout_file):
@@ -204,6 +245,10 @@ def report(run, layout_file):
 
 
 def run_shot(args):
+    build = ROOT / "build" / args.preset
+    contract = build / "firmware/profile-contract/protocol/ethercat"
+    elf = build / "output/dcu.elf"
+    profiling = args.preset == "hpm-release-irq-profile"
     require(args.confirm_isolated, "explicit --confirm-isolated is required for any J-Link or live run")
     require(not args.rk.startswith("-"), "invalid SSH host")
     require(Path(args.rk_repo).is_absolute(), "--rk-repo must be an absolute path")
@@ -216,12 +261,12 @@ def run_shot(args):
         print(f"Evidence: {run}", flush=True)
         if args.build:
             require(log_command(run / "build.log", [sys.executable, ROOT / "scripts/dcu.py", "build",
-                                                   "--preset", "hpm-release"], 240) == 0, "firmware build failed")
-        manifest = {name: sha(CONTRACT / name) for name in CONTRACT_FILES}
+                                                   "--preset", args.preset], 240) == 0, "firmware build failed")
+        manifest = {name: sha(contract / name) for name in CONTRACT_FILES}
         (run / "contract.sha256.json").write_text(json.dumps(manifest, indent=2) + "\n")
-        (run / LAYOUT).write_bytes((CONTRACT / LAYOUT).read_bytes())
-        symbols = locate_symbols(ELF)
-        image_sha = sha(ELF)
+        (run / LAYOUT).write_bytes((contract / LAYOUT).read_bytes())
+        symbols = locate_symbols(elf, {**DUMPS, **(PROFILE_DUMPS if profiling else {})})
+        image_sha = sha(elf)
         require(remote(args, run / "rk-preflight.log", "check", manifest, 30) == 0, "RK preflight failed")
         with protected_server(args, run, image_sha) as image:
             require(gdb(image, run / "boot.log", [
@@ -229,7 +274,13 @@ def run_shot(args):
                 "monitor hpm5e00.cpu0 configure -event gdb-detach {}",
                 "monitor reset run",
             ]) == 0, "HPM boot failed")
-            require(manifest == {name: sha(CONTRACT / name) for name in CONTRACT_FILES},
+            if profiling:
+                require(remote(args, run / "preop-mapping.log", "map", manifest, 90) == 0,
+                        "PREOP mapping check failed; no shot")
+                addr, size = symbols["preop_profile"]
+                snapshot(image, {"preop_profile": (addr, size)}, run)
+                (run / "preop.json").write_text(json.dumps(preop_results(run), indent=2) + "\n")
+            require(manifest == {name: sha(contract / name) for name in CONTRACT_FILES},
                     "local contract changed before the shot")
             (run / "shot-attempted").touch(exist_ok=False)
             shot_status = None
@@ -242,6 +293,9 @@ def run_shot(args):
             require(shot_status == 0, "RK shot stopped; evidence preserved; do not retry automatically")
             with (run / "verdict.json").open("w") as out, contextlib.redirect_stdout(out):
                 passed = report(run, run / LAYOUT)
+            if profiling:
+                irq = irq_results(run, json.loads((run / "verdict.json").read_bytes()))
+                (run / "irq.json").write_text(json.dumps(irq, indent=2) + "\n")
         print(f"{'PASS' if passed else 'FAIL'}: {run / 'verdict.json'}")
         return 0 if passed else 1
 
@@ -255,6 +309,7 @@ def main():
     live.add_argument("--ros-domain", type=int, default=74)
     live.add_argument("--board", type=Path, default=ROOT / "scripts/cfg/board.local.json")
     live.add_argument("--confirm-isolated", action="store_true")
+    live.add_argument("--preset", choices=("hpm-release", "hpm-release-irq-profile"), default="hpm-release")
     live.add_argument("--build", action="store_true", help="build hpm-release first")
     live.add_argument("--flash", action="store_true", help="protected flash; otherwise verify the installed ELF")
     offline = commands.add_parser("report", help="inspect existing evidence without SSH or J-Link")

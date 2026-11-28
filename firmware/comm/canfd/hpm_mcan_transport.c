@@ -1,4 +1,5 @@
 #include "hpm_mcan_transport.h"
+#include "irq_cycle_profile.h"
 #include "can_transport.h"
 #include "cfg/can_bus_config.h"
 #include "detail/can_gateway_state.h"
@@ -362,10 +363,46 @@ static DCU_FAST_CODE void receive_isr(uint32_t bus)
 #endif
 }
 
-static void mcan0_isr(void) { receive_isr(0U); }
-static void mcan1_isr(void) { receive_isr(1U); }
-static void mcan2_isr(void) { receive_isr(2U); }
-static void mcan3_isr(void) { receive_isr(3U); }
+static inline __attribute__((always_inline)) void handle_mcan_irq(unsigned bus)
+{
+    DCU_PROFILE_BEGIN();
+    receive_isr(bus);
+    DCU_PROFILE_END(PROFILE_MCAN0 + bus);
+}
+static void mcan0_isr(void) { handle_mcan_irq(0U); }
+static void mcan1_isr(void) { handle_mcan_irq(1U); }
+static void mcan2_isr(void) { handle_mcan_irq(2U); }
+static void mcan3_isr(void) { handle_mcan_irq(3U); }
+
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+bool dcu_profile_can_idle(unsigned *first_bus)
+{
+    if (!s_active_mask) return false;
+    for (unsigned bus = 0; bus < DCU_CAN_BUS_COUNT; ++bus) {
+        if ((s_active_mask & (1U << bus)) &&
+            (s_mcan[bus]->TXBRP || !dcu_can_tx_serial_ready(bus))) return false;
+    }
+    *first_bus = __builtin_ctz(s_active_mask);
+    return s_rx_fifo0[*first_bus] != NULL;
+}
+
+static void bench_word(unsigned operation, const volatile uint32_t *addr)
+{
+    uint32_t value = 0;
+    const dcu_profile_stamp_t start = dcu_profile_stamp();
+    for (unsigned i = 0; i < 1000; ++i) value = *addr;
+    dcu_profile_result(operation, start, 1000, value);
+}
+
+void dcu_profile_can_bench(unsigned bus)
+{
+    MCAN_Type *base = s_mcan[bus];
+    bench_word(BENCH_IR, &base->IR);
+    bench_word(BENCH_ATB, &base->ATB);
+    bench_word(BENCH_TS_SEL, &base->TS_SEL[0]);
+    bench_word(BENCH_MESSAGE_RAM, s_rx_fifo0[bus]);
+}
+#endif
 
 SDK_DECLARE_EXT_ISR_M(IRQn_MCAN0, mcan0_isr);
 SDK_DECLARE_EXT_ISR_M(IRQn_MCAN1, mcan1_isr);

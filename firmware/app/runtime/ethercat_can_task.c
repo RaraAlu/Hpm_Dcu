@@ -1,4 +1,5 @@
 #include "ethercat_can_task.h"
+#include "irq_cycle_profile.h"
 #include "ethercat_cycle.h"
 #include "gateway_flow.h"
 #include "cfg/ethercat_can_task_config.h"
@@ -164,13 +165,23 @@ DCU_FAST_CODE dcu_session_phase_t dcu_session_next(dcu_session_phase_t phase, dc
 SDK_DECLARE_EXT_ISR_M(DCU_WORKER_TIMER_IRQ, dcu_worker_timer_isr)
 void dcu_worker_timer_isr(void)
 {
+    DCU_PROFILE_BEGIN();
     const UBaseType_t mask = portSET_INTERRUPT_MASK_FROM_ISR();
     const bool periodic = dcu_worker_timer_ack();
     const bool gap = dcu_can_wake_timer_ack();
-    if (gap) dcu_can_gap_elapsed_isr();
+    if (gap) {
+        DCU_PROFILE_BEGIN();
+        dcu_can_gap_elapsed_isr();
+        DCU_PROFILE_END(PROFILE_GPTMR2_GAP);
+    }
     portCLEAR_INTERRUPT_MASK_FROM_ISR(mask);
-    if (periodic) dcu_cycle_watchdog_isr();
-    if (periodic) dcu_notify_ecat_can_from_isr();
+    if (periodic) {
+        DCU_PROFILE_BEGIN();
+        dcu_cycle_watchdog_isr();
+        dcu_notify_ecat_can_from_isr();
+        DCU_PROFILE_END(PROFILE_GPTMR2_PERIODIC);
+    }
+    DCU_PROFILE_END(PROFILE_GPTMR2);
 }
 void dcu_rtos_assert(const char *file, unsigned long line)
 {

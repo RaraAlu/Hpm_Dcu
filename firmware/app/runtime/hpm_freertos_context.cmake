@@ -13,6 +13,28 @@ endif()
 string(REPLACE "${_dcu_rtos_anchor}" "${_dcu_rtos_anchor}\n    dcu_restore_task_irq_mask"
        _dcu_rtos_asm "${_dcu_rtos_asm}")
 set(_dcu_rtos_overlay "${CMAKE_CURRENT_BINARY_DIR}/portASM.S")
+if(CONFIG_IRQ_CYCLE_PROFILE)
+    # Both SDK MTIMER paths have already saved the interrupted context. s2/s3
+    # survive the tick and optional scheduler calls until the common restore.
+    function(dcu_profile_replace original replacement)
+        string(FIND "${_dcu_rtos_asm}" "${original}" first)
+        string(FIND "${_dcu_rtos_asm}" "${original}" last REVERSE)
+        if(first EQUAL -1 OR NOT first EQUAL last)
+            message(FATAL_ERROR "HPM FreeRTOS MTIMER path changed; review the diagnostic overlay")
+        endif()
+        string(REPLACE "${original}" "${replacement}" result "${_dcu_rtos_asm}")
+        set(_dcu_rtos_asm "${result}" PARENT_SCOPE)
+    endfunction()
+    foreach(indent IN ITEMS "    " "        ")
+        set(anchor "\n${indent}portUPDATE_MTIMER_COMPARE_REGISTER\n")
+        dcu_profile_replace("${anchor}" "\n${indent}csrr s2, mcycle\n${indent}lw s3, dcu_profile_epoch${anchor}")
+    endforeach()
+    set(finish "csrr a1, mcycle\n    sub a1, a1, s2\n    mv a0, s3\n    call dcu_profile_mtimer_end")
+    dcu_profile_replace("exit_without_context_switch:\n" "exit_without_context_switch:\n    ${finish}\n")
+    dcu_profile_replace("beqz a0, processed_source " "beqz a0, dcu_profile_timer_done ")
+    dcu_profile_replace("call vTaskSwitchContext\n        j processed_source\n\n#endif /* portasmHAS_MTIME */"
+        "call vTaskSwitchContext\ndcu_profile_timer_done:\n    ${finish}\n        j processed_source\n\n#endif /* portasmHAS_MTIME */")
+endif()
 file(CONFIGURE OUTPUT "${_dcu_rtos_overlay}"
     CONTENT "#include \"${_dcu_rtos_mask}\"\n${_dcu_rtos_asm}" @ONLY)
 get_target_property(_dcu_rtos_sources ${HPM_SDK_GCC_LIB} SOURCES)

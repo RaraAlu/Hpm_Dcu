@@ -74,6 +74,11 @@ sdk_src(
     boot_identity/port/gateway_id_flash.c
 )
 sdk_src(cycle/pdo_pipeline.c cycle/ethercat_cycle.c)
+option(CONFIG_IRQ_CYCLE_PROFILE "Measure the first strict feedback cycle and PREOP operations" OFF)
+if(CONFIG_IRQ_CYCLE_PROFILE)
+    sdk_compile_definitions(-DCONFIG_IRQ_CYCLE_PROFILE=1)
+    sdk_src(runtime/irq_cycle_profile.c)
+endif()
 option(CONFIG_CAN_BATCH_SAMPLE "Record per-axis cyclic CAN batch timestamps" ON)
 if(CONFIG_CAN_BATCH_SAMPLE)
     sdk_compile_definitions(-DCONFIG_CAN_BATCH_SAMPLE=1)

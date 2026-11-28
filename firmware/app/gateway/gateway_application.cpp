@@ -1,3 +1,4 @@
+#include "irq_cycle_profile.h"
 #include "detail/gateway_application_impl.hpp"
 #include "can/detail/raw_can_submit.hpp"
 #include "can/cfg/gateway_schedule_policy.hpp"
@@ -1073,6 +1074,24 @@ namespace {
 // Static storage is intentional; the composed objects must not use the task stack.
 dcu::app::gateway_application::detail::GatewayApplication application;
 }
+
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+bool dcu::app::gateway_application::detail::GatewayApplication::profile_stage(unsigned a)
+{
+    if (a >= DCU_MOTOR_DEVICE_CAPACITY || !devices_[a].configured()) return false;
+    const auto active = cyclic_.active, online = cyclic_.online, faults = cyclic_.faults;
+    const auto now = dcu_time_now_ms();
+    const auto start = dcu_profile_stamp();
+    const bool ok = stage_device(a, now);
+    dcu_profile_result(BENCH_STAGE, start, 1, ok);
+    cyclic_.active = active;
+    cyclic_.online = online;
+    cyclic_.faults = faults;
+    return ok;
+}
+
+bool dcu_profile_stage_bench(unsigned device) { return application.profile_stage(device); }
+#endif
 
 namespace dcu::app::gateway_application {
 

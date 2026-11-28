@@ -1,4 +1,8 @@
 #include "motor_ethercat.h"
+#include "irq_cycle_profile.h"
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+#include "bjcx_status.hpp"
+#endif
 #include "detail/motor_pdo_state.hpp"
 #include "gateway_application.hpp"
 #include "motor_dictionary.hpp"
@@ -135,6 +139,43 @@ void publish_axes()
 }
 
 const pdo_layout::Layout &dcu::ethercat::pdo_layout::active() { return publication.wire; }
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+void dcu_profile_motor_bench(void)
+{
+    dcu::motor::CanFrame reply{};
+    reply.id = 1;
+    reply.flags = DCU_CAN_FLAG_FD | DCU_CAN_FLAG_BRS;
+    reply.dlc = 10;
+    reply.data[0] = 0x80;
+    reply.data[3] = 0x3f;  // +1.0 degree
+    reply.data[4] = 0x80;
+    reply.data[7] = 0xbf;  // -0.5 rpm
+    dcu::motor::Feedback feedback{};
+    const auto start = dcu_profile_stamp();
+    const bool valid = dcu::bjcx::decode_status_reply(1, reply, feedback);
+    dcu_profile_result(BENCH_DECODE, start, 1, valid ? feedback.valid_fields : 0U);
+
+    // Immediately after the normal PREOP publication has acknowledged the
+    // samples. Exercise the real writer, but redirect its outputs to scratch.
+    if (!publication.motor_layout) return;
+    for (unsigned i = 0; i < publication.slot_count; ++i) {
+        auto &slot = publication.slots[i];
+        if (!slot.tx) continue;
+        const auto saved = slot;
+        const auto online = publication.online_bits, faults = publication.fault_bits;
+        mc_axis_tx_t mirror{}, wire{};
+        mc_diag_t diag{};
+        slot.feedback = &mirror;
+        slot.diagnostics = &diag;
+        slot.tx = reinterpret_cast<uint8_t *>(&wire);
+        const bool measured = dcu_profile_stage_bench(slot.device);
+        slot = saved;
+        publication.online_bits = online;
+        publication.fault_bits = faults;
+        if (measured) break;
+    }
+}
+#endif
 const pdo_layout::MotorOffsets &dcu::ethercat::pdo_layout::input_offsets() { return publication.motor_rx; }
 void pdo_layout::MotorOffsets::bind(const Layout &layout, unsigned mode, bool tx)
 {
