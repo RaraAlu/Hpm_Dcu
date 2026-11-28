@@ -244,6 +244,35 @@ def report(run, layout_file):
     return passed
 
 
+def preview_result(run, verdict, irq):
+    record = struct.unpack("<10I", (run / "preview_shot.bin").read_bytes())
+    epoch, command, image, ready, sync, preview_image, begin, end, worker, reason = record
+    require((epoch, command, sync) == (irq["epoch"], verdict["command"], verdict["sync0_us"]),
+            "preview evidence belongs to a different command")
+    reasons = ("not_seen", "not_prepared", "ready_replaced_or_latched", "image_mismatch", "image_matched")
+    require(1 <= reason <= len(reasons), "unknown preview decision")
+
+    def offset(stamp):
+        return ((stamp - sync + 2**31) & MASK32) - 2**31
+
+    buses = {}
+    for motor, row in zip(verdict["axes"], SAMPLES.iter_unpack((run / "batch-sample.bin").read_bytes())):
+        require(row[0] == command, "motor evidence belongs to a different command")
+        bus = motor["bus"]
+        submitted = offset(row[3]) if row[3] else None
+        group = buses.setdefault(bus, dict(submit_us=submitted, encoded=0, reused_ram=0, devices=0))
+        require(group["submit_us"] == submitted, "inconsistent bus submission timestamps")
+        group["devices"] += 1
+        group["encoded"] += bool(row[1] & 1)
+        group["reused_ram"] += bool(row[1] & 2)
+    require(set(buses) == {1, 2, 3}, "incomplete bus evidence")
+    within_limit = all(b["submit_us"] is not None and 0 <= b["submit_us"] <= 60 for b in buses.values())
+    return dict(command=command, epoch=epoch, image_sequence=image, preview_sequence=preview_image,
+                ready_us=offset(ready), begin_us=offset(begin) if preview_image == image else None,
+                end_us=offset(end) if preview_image == image else None, worker_pass_us=offset(worker),
+                decision=reasons[reason - 1], buses=buses, first_requests_within_60_us=within_limit)
+
+
 def run_shot(args):
     build = ROOT / "build" / args.preset
     contract = build / "firmware/profile-contract/protocol/ethercat"
@@ -266,6 +295,9 @@ def run_shot(args):
         (run / "contract.sha256.json").write_text(json.dumps(manifest, indent=2) + "\n")
         (run / LAYOUT).write_bytes((contract / LAYOUT).read_bytes())
         symbols = locate_symbols(elf, {**DUMPS, **(PROFILE_DUMPS if profiling else {})})
+        if args.step_one:
+            require(profiling, "step one requires the IRQ profiling preset")
+            symbols.update(locate_symbols(elf, {"preview_shot": ("preview_shot", 40)}))
         image_sha = sha(elf)
         require(remote(args, run / "rk-preflight.log", "check", manifest, 30) == 0, "RK preflight failed")
         with protected_server(args, run, image_sha) as image:
@@ -296,6 +328,10 @@ def run_shot(args):
             if profiling:
                 irq = irq_results(run, json.loads((run / "verdict.json").read_bytes()))
                 (run / "irq.json").write_text(json.dumps(irq, indent=2) + "\n")
+                if args.step_one:
+                    preview = preview_result(run, json.loads((run / "verdict.json").read_bytes()), irq)
+                    (run / "preview.json").write_text(json.dumps(preview, indent=2) + "\n")
+                    passed = passed and preview["first_requests_within_60_us"]
         print(f"{'PASS' if passed else 'FAIL'}: {run / 'verdict.json'}")
         return 0 if passed else 1
 
@@ -311,6 +347,7 @@ def main():
     live.add_argument("--confirm-isolated", action="store_true")
     live.add_argument("--preset", choices=("hpm-release", "hpm-release-irq-profile"), default="hpm-release")
     live.add_argument("--build", action="store_true", help="build hpm-release first")
+    live.add_argument("--step-one", action="store_true", help="capture command preview and first request timing")
     live.add_argument("--flash", action="store_true", help="protected flash; otherwise verify the installed ELF")
     offline = commands.add_parser("report", help="inspect existing evidence without SSH or J-Link")
     offline.add_argument("directory", type=Path)

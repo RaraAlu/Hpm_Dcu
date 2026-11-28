@@ -84,8 +84,8 @@ DCU_FAST_CODE bool dcu_worker_timer_ack(void)
     return true;
 }
 
-// Sync0 cannot call FreeRTOS. Channel 2 coalesces latches into a worker-priority IRQ.
-DCU_FAST_CODE void dcu_wake_latched_worker(void)
+// Neither PDI nor Sync0 can call FreeRTOS. Both signal the same worker-priority IRQ.
+DCU_FAST_CODE void dcu_wake_pdo_worker(void)
 {
     gptmr_start_counter(DCU_WORKER_TIMER, DCU_LATCH_WAKE_CHANNEL);
 }

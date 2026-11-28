@@ -105,13 +105,13 @@ bool motor_control_preview_supported(void)
     return mode == application::OperatingMode::Motor || mode == application::OperatingMode::MotorWithRaw;
 }
 
-void motor_control_preview(const void *data)
+bool motor_control_preview(const void *data)
 {
     input.prepared = false;
-    if (input.pending) return;
+    if (input.pending) return false;
     const auto board = pdo::board(data);
     application::reset_preview(board.CycleSeq);
-    if ((board.BoardControl & 3U) != 1U || !board.AxisEnableMask) return;
+    if ((board.BoardControl & 3U) != 1U || !board.AxisEnableMask) return false;
     input.mode = application::mode();
     const size_t bytes = layout::active().bytes(static_cast<unsigned>(input.mode), false);
     std::memcpy(input.wire, data, bytes);
@@ -122,14 +122,17 @@ void motor_control_preview(const void *data)
     }
     application::preload_preview();
     input.prepared = true;
+    return true;
 }
 
-void motor_control_latched_output(const void *data, bool same_slot)
+bool motor_control_latched_output(const void *data, bool same_image_sequence)
 {
     const auto mode = application::mode();
     const size_t bytes = motor_control_event_pdo() ? motor_control_event_bytes() :
         layout::active().bytes(static_cast<unsigned>(mode), false);
-    if (!same_slot || !input.prepared || input.mode != mode || std::memcmp(input.wire, data, bytes)) {
+    const bool matched = same_image_sequence && input.prepared && input.mode == mode &&
+                         !std::memcmp(input.wire, data, bytes);
+    if (!matched) {
         application::reset_preview(0U);
         input.mode = mode;
         std::memcpy(input.wire, data, bytes);
@@ -137,6 +140,7 @@ void motor_control_latched_output(const void *data, bool same_slot)
     }
     input.prepared = false;
     input.pending = true;
+    return matched;
 }
 
 void motor_control_output(const void *data) { motor_control_latched_output(data, false); }

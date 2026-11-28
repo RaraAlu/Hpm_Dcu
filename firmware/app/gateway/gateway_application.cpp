@@ -36,10 +36,10 @@ struct BatchSample {
 volatile BatchSample s_batch_sample[DCU_MOTOR_DEVICE_CAPACITY] __attribute__((section(".noncacheable.bss")));
 static volatile uint32_t batch_return_us, owners_bound_us;
 static uint32_t collect_begin_us;
-#define DCU_BATCH_SAMPLE(axis, observation) (s_batch_sample[(axis)].observation)
+#define DCU_BATCH_SAMPLE(device, observation) (s_batch_sample[(device)].observation)
 inline void capture_batch_time(uint32_t &us) { us = dcu_time_now_us(); }
 #else
-#define DCU_BATCH_SAMPLE(axis, observation) ((void)0)
+#define DCU_BATCH_SAMPLE(device, observation) ((void)0)
 inline void capture_batch_time(uint32_t &) {}
 #endif
 
@@ -151,8 +151,8 @@ void GatewayApplication::set_neutral_window(uint32_t period_ns, uint32_t cutoff_
 
 void GatewayApplication::set_cyclic_feedback_window(uint32_t period_us, uint32_t deadline_us)
 {
-    for (auto &slots : cyclic_.queued) slots = 0;
-    for (auto &slots : cyclic_.prepacked) slots = 0;
+    for (auto &device_mask : cyclic_.queued) device_mask = 0;
+    for (auto &device_mask : cyclic_.prepacked) device_mask = 0;
     cyclic_.period_us = period_us;
     cyclic_.deadline_us = deadline_us;
     cyclic_.required = cyclic_.zero_commands = cyclic_.submitted = cyclic_.matched = 0;
@@ -180,12 +180,12 @@ void GatewayApplication::preload_preview()
     for (unsigned c = 0; c < DCU_DEVICE_CAN_BUS_COUNT; ++c) {
         dcu_can_batch_item_t items[DCU_MOTOR_DEVICES_PER_BUS];
         unsigned count = 0;
-        for (unsigned slot = 0; slot < bus_device_count_[c]; ++slot) {
-            unsigned device = devices_on_bus_[c][slot];
+        for (unsigned bus_device_index = 0; bus_device_index < bus_device_count_[c]; ++bus_device_index) {
+            unsigned device = devices_on_bus_[c][bus_device_index];
             if (!(preview_.mask & (1U << device))) continue;
             auto &frame = preview_.controls[device].frame;
             frame.flags = state_.channels[c].frame_format ? DCU_CAN_FLAG_FD | DCU_CAN_FLAG_BRS : 0;
-            items[count++] = {slot, &frame};
+            items[count++] = {bus_device_index, &frame};
         }
         if (count) dcu_can_preload_batch(c, items, count, preview_.sequence);
     }
@@ -741,9 +741,9 @@ DCU_FAST_CODE void GatewayApplication::submit_cyclic_batches(unsigned buses, uin
         if (!dcu_can_tx_serial_ready(c)) continue;
         unsigned count = 0, total_cost = 0;
         for (unsigned queued = cyclic_.queued[c]; queued; queued &= queued - 1U) {
-            const unsigned slot = __builtin_ctz(queued);
-            const unsigned a = devices_on_bus_[c][slot];
-            if (!devices_[a].active()) { cyclic_.queued[c] &= ~(1U << slot); continue; }
+            const unsigned bus_device_index = __builtin_ctz(queued);
+            const unsigned a = devices_on_bus_[c][bus_device_index];
+            if (!devices_[a].active()) { cyclic_.queued[c] &= ~(1U << bus_device_index); continue; }
             const bool zero = cyclic_.zero_commands & (1U << a);
             if (zero ? transactions_.external_service_busy(c) : transactions_.busy(c, a)) {
                 count = 0;
@@ -752,7 +752,7 @@ DCU_FAST_CODE void GatewayApplication::submit_cyclic_batches(unsigned buses, uin
             const auto bytes = dcu_can_dlc_to_bytes(cyclic_.frames[a].dlc, state_.channels[c].frame_format != 0);
             costs[c][count] = frame_us(c, bytes) + frame_us(c, devices_[a].reply_bytes());
             total_cost += costs[c][count];
-            items[c][count++] = {slot, &cyclic_.frames[a]};
+            items[c][count++] = {bus_device_index, &cyclic_.frames[a]};
         }
         if (count && scheduler.can_afford(total_cost)) {
             batches[c].items = items[c];
@@ -772,14 +772,14 @@ DCU_FAST_CODE void GatewayApplication::submit_cyclic_batches(unsigned buses, uin
         const auto &batch = batches[c];
         cyclic_.queued[c] = 0;
         for (unsigned i = 0; i < batch.count; ++i) {
-            const unsigned slot = items[c][i].owner;
-            const unsigned a = devices_on_bus_[c][slot];
+            const unsigned bus_device_index = items[c][i].owner;
+            const unsigned a = devices_on_bus_[c][bus_device_index];
             auto &device = devices_[a];
             if (batch.first_id) {
                 DCU_BATCH_SAMPLE(a, queued_us = batch.submit_us);
                 // Bit 0: driver preview. Bit 1: this TX actually reused dedicated message RAM.
                 if (batch.reused_ram) DCU_BATCH_SAMPLE(a, preview |= 2U);
-                schedule_[c].control_submitted(slot, now_us, cyclic_.period_us, !device.control_sent(), costs[c][i]);
+                schedule_[c].control_submitted(bus_device_index, now_us, cyclic_.period_us, !device.control_sent(), costs[c][i]);
                 device.control_submitted(now, batch.first_id + i);
                 cyclic_.submitted |= 1U << a;
             } else if (static_cast<int32_t>(cyclic_.deadline_us - dcu_time_now_us()) > 0) {
