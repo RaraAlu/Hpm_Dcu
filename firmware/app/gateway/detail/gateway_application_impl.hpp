@@ -53,7 +53,7 @@ public:
     dcu_gateway_readiness_t readiness() const { return startup_.status(); }
     profile_update::Policy profile_policy() const;
     bool apply_profile_policy(uint32_t profile, uint32_t base, uint32_t revision, const profile_update::Policy &);
-    ProcessResult process(const CycleCommand *candidate);
+    ProcessResult process(const CycleCommand *candidate, uint32_t now_us);
     void operational(bool operational);
     void cycle_fault();
     bool preop_access_allowed() const;
@@ -99,7 +99,7 @@ public:
     void set_cyclic_feedback_window(uint32_t period_us, uint32_t deadline_us);
     void preview_control(unsigned device, const motor::Command &command);
     void reset_preview(uint32_t seq) { preview_.mask = 0; preview_.sequence = seq; }
-    void preload_preview(unsigned bus);
+    void preload_preview(unsigned bus, uint32_t image_sequence);
     uint32_t cyclic_feedback_required() const { return cyclic_.required; }
     uint32_t cyclic_feedback_missing() const {
         return cyclic_.required & ~cyclic_.matched;

@@ -49,17 +49,15 @@ public:
     bool accepts_payload(uint8_t bytes) const { return driver_ && bytes <= driver_->max_rx_bytes(); }
     unsigned reply_bytes() const { return driver_->max_rx_bytes(); }
     bool cyclic_impedance() const { return driver_ && (driver_->capabilities().control_modes & mode_bit(ControlMode::Impedance)); }
-    bool requires_pdo_window() const { return driver_ && driver_->capabilities().control_modes == mode_bit(ControlMode::Impedance); }
-    bool zero_pdo_only() const;
+    bool requires_pdo_window() const { return control_modes_ == mode_bit(ControlMode::Impedance); }
+    bool zero_pdo_only() const { return zero_pdo_only_; }
     bool is_zero_pdo(const Command &) const;
     bool supports_legacy_queries() const { return driver_ && driver_->capabilities().legacy_parameter_queries; }
     bool supports_preview() const { return driver_ && driver_->supports_preview(); }
     uint8_t preview_counter() const { return driver_->preview_counter(); }
     bool consume_feedback(const CanFrame &, uint32_t timestamp_ms, uint32_t now_ms);
     bool encode_control(dcu_can_frame_t &frame) const;
-    bool preview_control(const Command &command, CanFrame &frame) const {
-        return driver_ && driver_->encode(command, frame) == Result::Ok;
-    }
+    bool preview_control(const Command &command, CanFrame &frame) const;
     const Command &effective_control() const {
         return state_.phase == detail::MotorPhase::Running ? state_.command : state_.startup_command;
     }
@@ -93,6 +91,10 @@ private:
     detail::MotorHistory history_{};
     dcu_can_tx_id_t control_tx_id_{};
     Routing route_{};
+    uint32_t control_modes_{};
+    bool zero_pdo_only_{}, zero_frame_valid_{};
+    uint8_t zero_frame_counter_{};
+    CanFrame zero_frame_{};
     MotorSessionDriver *driver_{};
     unsigned bus_{};
 };

@@ -254,6 +254,15 @@ uint16_t dcu_can_bus_state(uint32_t bus)
     return DCU_CAN_BUS_ERROR_ACTIVE;
 }
 
+DCU_FAST_CODE bool dcu_can_cyclic_controller_running(unsigned bus)
+{
+    // Startup and batch admission sample PSR per bus. A motor need not read
+    // its destructive error fields again: reject a pending BO transition,
+    // observed bus-off, or INIT (the controller sets INIT on bus-off).
+    return dcu_can_channel_config(bus) && !dcu_can_is_bus_off_fast(bus) &&
+           !(s_mcan[bus]->IR & MCAN_INT_BUS_OFF_STATUS) && !(s_mcan[bus]->CCCR & MCAN_CCCR_INIT_MASK);
+}
+
 static DCU_FAST_CODE dcu_can_eof_t read_eof(unsigned bus, bool captured, unsigned slot)
 {
     MCAN_Type *base = s_mcan[bus];
@@ -912,12 +921,14 @@ static DCU_FAST_CODE bool batch_ready(unsigned bus, unsigned count)
            !dcu_tx_inhibited() && dcu_can_tx_serial_ready(bus) && dcu_can_bus_state(bus) != DCU_CAN_BUS_OFF;
 }
 
-static DCU_FAST_CODE bool write_batch(unsigned bus, const dcu_can_batch_item_t *items, unsigned count)
+static DCU_FAST_CODE bool write_batch(unsigned bus, const dcu_can_batch_item_t *items, unsigned count,
+                                      const uint32_t *preview_image)
 {
     const dcu_can_channel_config_t *channel = dcu_can_channel_config(bus);
     const dcu_can_tx_id_t first = s_tx_serial[bus] + 1U;
     unsigned owners = 0;
     for (unsigned i = 0; i < count; ++i) {
+        if (preview_image && !dcu_cycle_can_preload(*preview_image)) return false;
         const dcu_can_frame_t *f = items[i].frame;
         const unsigned owner = items[i].owner;
         if (!f || owner >= CANFD_PACED_SLOTS || (owners & (1U << owner)) || !dcu_can_frame_valid(f) ||
@@ -925,11 +936,16 @@ static DCU_FAST_CODE bool write_batch(unsigned bus, const dcu_can_batch_item_t *
         owners |= 1U << owner;
         mcan_tx_frame_t tx = format_tx(f, true, (uint8_t)(first + i));
         if (mcan_write_txbuf(s_mcan[bus], i, &tx) != status_success) return false;
+        if (preview_image) {
+            s_preload[bus].owner[i] = owner;
+            s_preload[bus].frame[i] = *f;
+        }
     }
     return true;
 }
 
-void dcu_can_preload_batch(unsigned bus, const dcu_can_batch_item_t *items, unsigned count, uint32_t sequence)
+void dcu_can_preload_batch(unsigned bus, const dcu_can_batch_item_t *items, unsigned count,
+                           uint32_t sequence, uint32_t image_sequence)
 {
     if (bus >= DCU_CAN_BUS_COUNT) return;
     atomic_store(&s_preload[bus].count, 0U);
@@ -937,14 +953,10 @@ void dcu_can_preload_batch(unsigned bus, const dcu_can_batch_item_t *items, unsi
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
     uint32_t begin = dcu_profile_cycle();
 #endif
-    if (!write_batch(bus, items, count)) return;
+    if (!write_batch(bus, items, count, &image_sequence)) return;
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
     dcu_profile_preview_write(bus, begin, dcu_profile_cycle());
 #endif
-    for (unsigned i = 0; i < count; ++i) {
-        s_preload[bus].owner[i] = items[i].owner;
-        s_preload[bus].frame[i] = *items[i].frame;
-    }
     s_preload[bus].first = s_tx_serial[bus] + 1U;
     s_preload[bus].sequence = sequence;
     taskENTER_CRITICAL();
@@ -974,7 +986,7 @@ static DCU_FAST_CODE bool stage_paced_batch(unsigned bus, dcu_can_bus_batch_t *b
     bool reuse = batch->use_preview && cached == count && batch->sequence == s_preload[bus].sequence &&
                  first == s_preload[bus].first &&
                  matches_preload(bus, items, count);
-    if (!reuse && !write_batch(bus, items, count)) return false;
+    if (!reuse && !write_batch(bus, items, count, NULL)) return false;
     batch->reused_ram = reuse;
     taskENTER_CRITICAL();
     s_chain[bus] = (paced_tx_t){.cutoff_us = cutoff_us, .count = count, .unretired = (1U << count) - 1U};

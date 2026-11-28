@@ -1,6 +1,6 @@
 #include "motor_adapter.hpp"
 #include "cycle_config.h"
-#include "ethercat_cycle.h"
+#include "realtime_port.h"
 #include "irq_cycle_profile.h"
 #include "detail/motor_adapter_state.hpp"
 #include "motor_ethercat.h"
@@ -28,7 +28,7 @@ unsigned device_count;
 uint32_t configured_slots;
 layout::Layout catalogue_wire, requested_wire;
 uint32_t generation;
-adapter::detail::InputState input;
+adapter::detail::InputState input DCU_WORKER_DATA;
 bool bind_slots(const dcu_production_profile_t &profile)
 {
     if (bound_profile || profile.device_count > DCU_MOTOR_DEVICE_CAPACITY || profile.device_count > ENCOS_AXIS_COUNT ||
@@ -101,30 +101,31 @@ uint32_t motor_control_event_lease_us(void)
 { return uint32_t{application::profile_policy().max_command_lease_ms} * 1000U; }
 uint16_t motor_control_event_bytes(void) { return layout::event_layout().bytes(3, false); }
 
-bool motor_control_preview_supported(void)
+uint8_t *motor_control_preview_buffer(uint16_t bytes)
 {
     const auto mode = application::mode();
-    return mode == application::OperatingMode::Motor || mode == application::OperatingMode::MotorWithRaw;
+    if (input.pending || (mode != application::OperatingMode::Motor && mode != application::OperatingMode::MotorWithRaw) ||
+        bytes != layout::active().bytes(static_cast<unsigned>(mode), false) || bytes > sizeof(input.wire))
+        return nullptr;
+    return input.wire;
 }
 
-bool motor_control_preview(const void *data, uint32_t image_sequence)
+bool motor_control_preview(uint32_t image_sequence)
 {
     input.prepared = false;
-    if (input.pending) return false;
-    const auto board = pdo::board(data);
+    const auto board = pdo::board(input.wire);
     application::reset_preview(board.CycleSeq);
     if ((board.BoardControl & 3U) != 1U || !board.AxisEnableMask) return false;
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
     dcu_profile_preview_begin(board.CycleSeq, image_sequence);
 #endif
     input.mode = application::mode();
-    const size_t bytes = layout::active().bytes(static_cast<unsigned>(input.mode), false);
-    std::memcpy(input.wire, data, bytes);
     pdo::decode_cycle(input.wire, input.mode, input.command);
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
     dcu_profile_preview_mark(PREVIEW_DECODED);
 #endif
     for (auto mask = input.command.board.enabled_devices & input.command.active_devices; mask; mask &= mask - 1U) {
+        if (!dcu_cycle_can_preload(image_sequence)) break;
         const unsigned device = __builtin_ctz(mask);
         application::preview_control(device, input.command.devices[device]);
     }
@@ -132,7 +133,7 @@ bool motor_control_preview(const void *data, uint32_t image_sequence)
     dcu_profile_preview_mark(PREVIEW_ENCODED);
 #endif
     for (unsigned bus = 0; bus < DCU_DEVICE_CAN_BUS_COUNT && dcu_cycle_can_preload(image_sequence); ++bus)
-        application::preload_preview(bus);
+        application::preload_preview(bus, image_sequence);
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
     dcu_profile_preview_mark(PREVIEW_LOADED);
 #endif
@@ -160,13 +161,13 @@ bool motor_control_latched_output(const void *data, bool same_image_sequence)
 
 void motor_control_output(const void *data) { motor_control_latched_output(data, false); }
 
-DCU_FAST_CODE bool motor_control_process(void)
+DCU_FAST_CODE bool motor_control_process(uint32_t now_us)
 {
     // A PREOP remapping must not reinterpret a pending image from the previous mode.
     if (input.pending && input.mode != application::mode()) input.pending = false;
     const auto previous_owner = application::owner();
     const auto previous_raw = application::raw_state();
-    const auto result = application::process(input.pending ? &input.command : nullptr);
+    const auto result = application::process(input.pending ? &input.command : nullptr, now_us);
     if (previous_raw == application::RawState::Active && application::raw_state() != previous_raw)
         motor_control_clear_raw_input();
     if (previous_owner != application::owner()) publish_owner();

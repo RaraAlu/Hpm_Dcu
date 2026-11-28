@@ -679,7 +679,7 @@ static void raw_pdo_step(void)
         write_handoff(&raw_pdo.read, read + 1U);
         runtime.command_pending = true;
     }
-    if (motor_control_process()) runtime.command_pending = false;
+    if (motor_control_process(dcu_time_now_us())) runtime.command_pending = false;
     write_handoff(&raw_pdo.worker_us, dcu_time_now_us());
     if (bEcatInputUpdateRunning) {
         const bool free = !raw_pdo.published || (SWAPWORD(HW_GetALEventRegister()) & PROCESS_INPUT_EVENT);
@@ -699,11 +699,11 @@ bool dcu_cycle_can_preload(uint32_t image_sequence)
 
 static bool preview_ready_sm2(void)
 {
-    static uint8_t image[PDO_PIPELINE_RX_MAX] __attribute__((aligned(4)));
     if (!runtime.outputs_running || read_handoff(&handoff.sm2_cycles) ||
         read_handoff(&pipeline.ready) >= PDO_PIPELINE_SLOT_COUNT ||
-        runtime.preview_sequence == read_handoff(&handoff.stage_sequence) ||
-        !motor_control_preview_supported()) return false;
+        runtime.preview_sequence == read_handoff(&handoff.stage_sequence)) return false;
+    uint8_t *image = motor_control_preview_buffer(pipeline.output_size);
+    if (!image) return false;
     // Only the PDI producer can recycle or write the image. Sync0 remains unmasked.
     intc_m_disable_irq(IRQn_ESC);
     const uint32_t index = read_handoff(&pipeline.ready);
@@ -716,7 +716,7 @@ static bool preview_ready_sm2(void)
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
         preview_begin_us = dcu_time_now_us();
 #endif
-        const bool prepared = motor_control_preview(image, runtime.preview_sequence);
+        const bool prepared = motor_control_preview(runtime.preview_sequence);
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
         preview_eligible = prepared;
         preview_end_us = dcu_time_now_us();
@@ -740,7 +740,7 @@ dcu_cycle_work_t dcu_cycle_service_pdo_can(uint32_t start)
     if (!sm2 && runtime.outputs_running && read_handoff(&pipeline.cyclic_active) &&
         read_handoff(&pipeline.cyclic_epoch) == current_epoch && !read_handoff(&pipeline.published)) {
         if (!check_faults(start)) {
-            (void)motor_control_process();
+            (void)motor_control_process(start);
             pdo_pipeline_update_cyclic(&pipeline, current_epoch, motor_control_cyclic_feedback_missing());
             publish_due();
         }
@@ -815,13 +815,21 @@ dcu_cycle_work_t dcu_cycle_service_pdo_can(uint32_t start)
         }
         pdo_pipeline_release(&pipeline, &view);
     }
-    if (!sm2) publish_due();
+    uint32_t process_us;
+    if (!sm2 && runtime.command_pending && runtime.pending_epoch == read_handoff(&pipeline.epoch)) {
+        // This epoch cannot publish until the command is processed; keep the fresh fault check.
+        process_us = dcu_time_now_us();
+        (void)check_faults(process_us);
+    } else {
+        if (!sm2) publish_due();
+        process_us = dcu_time_now_us();
+    }
 #if defined(CONFIG_PDO_PHASE_TRACE)
     volatile dcu_pdo_phase_sample_t *sample = !sm2 && runtime.command_pending ?
                                              phase_current(runtime.pending_epoch) : NULL;
     uint32_t process_begin_us = sample ? dcu_time_now_us() : 0U;
 #endif
-    const bool processed = motor_control_process();
+    const bool processed = motor_control_process(process_us);
 #if defined(CONFIG_PDO_PHASE_TRACE)
     if (sample) {
         uint32_t process_end_us = dcu_time_now_us();

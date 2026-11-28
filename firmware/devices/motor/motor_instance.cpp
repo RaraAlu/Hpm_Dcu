@@ -43,13 +43,26 @@ bool MotorInstance::bind(unsigned device, const MotorConfiguration &configuratio
     bus_ = configuration.bus;
     route_ = configuration.route;
     driver_ = configure_motor_driver(device, configuration, frame_format);
-    return driver_ != nullptr;
+    if (!driver_) return false;
+    control_modes_ = driver_->capabilities().control_modes;
+    zero_pdo_only_ = requires_pdo_window() && !route_.position_min_urad && !route_.position_max_urad &&
+        !route_.velocity_limit_urad_s && !route_.torque_limit_mNm && route_.current_limit_dA;
+    if (zero_pdo_only_ && driver_->supports_preview()) {
+        Command zero{};
+        zero.mode = ControlMode::Impedance;
+        zero.control_bits = Arm | StartMotion;
+        zero_frame_counter_ = driver_->preview_counter();
+        zero_frame_valid_ = driver_->encode(zero, zero_frame_) == Result::Ok;
+    }
+    return true;
 }
 
 void MotorInstance::disable()
 {
     stop(0);
     driver_ = nullptr;
+    control_modes_ = 0;
+    zero_frame_valid_ = zero_pdo_only_ = false;
 }
 void MotorInstance::stop(uint16_t fault)
 {
@@ -117,10 +130,14 @@ void MotorInstance::abort_neutral_mit(uint16_t fault)
     stop(fault);
     state_.neutral_reply = state_.new_feedback = false;
 }
-bool MotorInstance::zero_pdo_only() const
+bool MotorInstance::preview_control(const Command &command, CanFrame &frame) const
 {
-    return requires_pdo_window() && !route_.position_min_urad && !route_.position_max_urad &&
-        !route_.velocity_limit_urad_s && !route_.torque_limit_mNm && route_.current_limit_dA;
+    // A profile-bound wire template is not a command or a transmit permission.
+    if (zero_frame_valid_ && is_zero_pdo(command) && zero_frame_counter_ == driver_->preview_counter()) {
+        frame = zero_frame_;
+        return true;
+    }
+    return driver_ && driver_->encode(command, frame) == Result::Ok;
 }
 
 bool MotorInstance::is_zero_pdo(const Command &cmd) const
@@ -162,7 +179,7 @@ bool MotorInstance::accept(const Command &intent, bool permit, uint32_t now, Can
         stop(2);
         return false;
     }
-    if (!driver_ || !driver_->capabilities().control_modes) return false;
+    if (!control_modes_) return false;
     const auto pack = [&](const Command &selected) {
         used_preview = preview && preview->counter == driver_->preview_counter() &&
                        same_command(preview->command, selected);
@@ -173,8 +190,9 @@ bool MotorInstance::accept(const Command &intent, bool permit, uint32_t now, Can
     // Exact zero on a zero-bounded production PDO never enters a position hold.
     // Acquiring a motor sample is not necessary to encode or transmit it.
     if (cyclic && is_zero_pdo(intent)) {
-        if (control_tx_id_ || !local_limits_ok() || !within_limits(intent, route_) ||
-            !pack(intent)) return false;
+        if (control_tx_id_ || !feedback_limits_ok(*s, route_.current_limit_dA) ||
+            !dcu_can_cyclic_controller_running(bus_) || !within_limits(intent, route_) || !pack(intent))
+            return false;
         x->command = x->startup_command = intent;
         x->active_ms = now;
         x->phase = MotorPhase::StartupQueued;

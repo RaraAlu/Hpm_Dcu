@@ -41,8 +41,10 @@
 
 #if defined(__riscv)
 #define DCU_FAST_CODE __attribute__((section(".fast"), optimize("O2")))
+#define DCU_WORKER_DATA __attribute__((section(".fast_ram.init")))
 #else
 #define DCU_FAST_CODE
+#define DCU_WORKER_DATA
 #endif
 
 #endif

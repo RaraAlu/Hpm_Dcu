@@ -33,7 +33,8 @@ struct BatchSample {
         matched_us = dcu_time_now_us();
     }
 };
-volatile BatchSample s_batch_sample[DCU_MOTOR_DEVICE_CAPACITY] __attribute__((section(".noncacheable.bss")));
+// Task-only diagnostic rows. Like the pipeline, DLM has no dirty D-cache lines at halt.
+volatile BatchSample s_batch_sample[DCU_MOTOR_DEVICE_CAPACITY] __attribute__((section(".fast_ram.bss")));
 static volatile uint32_t batch_return_us, owners_bound_us;
 static uint32_t collect_begin_us;
 #define DCU_BATCH_SAMPLE(device, observation) (s_batch_sample[(device)].observation)
@@ -187,7 +188,7 @@ void GatewayApplication::preview_control(unsigned device, const motor::Command &
     }
 }
 
-void GatewayApplication::preload_preview(unsigned bus)
+void GatewayApplication::preload_preview(unsigned bus, uint32_t image_sequence)
 {
     if (bus >= DCU_DEVICE_CAN_BUS_COUNT) return;
     dcu_can_batch_item_t items[DCU_MOTOR_DEVICES_PER_BUS];
@@ -199,7 +200,7 @@ void GatewayApplication::preload_preview(unsigned bus)
         frame.flags = state_.channels[bus].frame_format ? DCU_CAN_FLAG_FD | DCU_CAN_FLAG_BRS : 0;
         items[count++] = {index, &frame};
     }
-    if (count) dcu_can_preload_batch(bus, items, count, preview_.sequence);
+    if (count) dcu_can_preload_batch(bus, items, count, preview_.sequence, image_sequence);
 }
 
 void GatewayApplication::fault_cyclic_feedback(uint32_t missing)
@@ -865,7 +866,7 @@ DCU_FAST_CODE void GatewayApplication::service_cyclic_feedback(uint32_t now, uin
         if (!cyclic_feedback_missing()) return;
     }
 }
-ProcessResult GatewayApplication::process(const CycleCommand *candidate)
+ProcessResult GatewayApplication::process(const CycleCommand *candidate, uint32_t now_us)
 {
     ProcessResult result{};
     if (layout_.topology) {
@@ -873,7 +874,9 @@ ProcessResult GatewayApplication::process(const CycleCommand *candidate)
         result.consumed = candidate != nullptr;
         return result;
     }
-    uint32_t now_us = dcu_time_now_us();
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    if (candidate) dcu_profile_dispatch_mark(DISPATCH_GATEWAY);
+#endif
     if (!candidate && cyclic_feedback_missing()) {
         service_cyclic_feedback(dcu_time_now_ms(), now_us);
         return result;
@@ -883,6 +886,9 @@ ProcessResult GatewayApplication::process(const CycleCommand *candidate)
     state_.last_process_us = now_us;
     uint32_t now = dcu_time_now_ms();
     step_startup(now);
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    if (candidate) dcu_profile_dispatch_mark(DISPATCH_STARTUP_CHECKED);
+#endif
     result.consumed = candidate != nullptr;
     if (candidate && layout_.switching())
         reject_raw(*candidate);
@@ -1123,7 +1129,7 @@ ParameterReadResult GatewayApplication::read_parameter(unsigned device, const Pa
 }
 namespace {
 // Static storage is intentional; the composed objects must not use the task stack.
-dcu::app::gateway_application::detail::GatewayApplication application;
+dcu::app::gateway_application::detail::GatewayApplication application DCU_WORKER_DATA;
 }
 
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
@@ -1198,7 +1204,7 @@ profile_update::Policy profile_policy() { return application.profile_policy(); }
 bool apply_profile_policy(uint32_t profile, uint32_t base, uint32_t revision, const profile_update::Policy &policy)
 { return application.apply_profile_policy(profile, base, revision, policy); }
 dcu_gateway_readiness_t readiness() { return application.readiness(); }
-ProcessResult process(const CycleCommand *candidate) { return application.process(candidate); }
+ProcessResult process(const CycleCommand *candidate, uint32_t now_us) { return application.process(candidate, now_us); }
 void operational(bool operational) { application.operational(operational); }
 void cycle_fault() { application.cycle_fault(); }
 bool preop_access_allowed() { return application.preop_access_allowed(); }
@@ -1242,7 +1248,7 @@ bool finish_cyclic_publication(Publication &snapshot) { return application.finis
 bool neutral_feedback_pending() { return application.neutral_feedback_pending(); }
 void set_cyclic_feedback_window(uint32_t period, uint32_t deadline) { application.set_cyclic_feedback_window(period, deadline); }
 void reset_preview(uint32_t seq) { application.reset_preview(seq); }
-void preload_preview(unsigned bus) { application.preload_preview(bus); }
+void preload_preview(unsigned bus, uint32_t image_sequence) { application.preload_preview(bus, image_sequence); }
 void preview_control(unsigned device, const motor::Command &command) { application.preview_control(device, command); }
 uint32_t cyclic_feedback_required() { return application.cyclic_feedback_required(); }
 uint32_t cyclic_feedback_missing() { return application.cyclic_feedback_missing(); }

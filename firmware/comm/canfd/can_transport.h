@@ -79,6 +79,7 @@ uint32_t dcu_can_rx_drops(unsigned bus);
 const dcu_can_channel_config_t *dcu_can_channel_config(unsigned bus);
 uint16_t dcu_can_bus_state(uint32_t bus);
 bool dcu_can_is_bus_off_fast(unsigned bus);
+bool dcu_can_cyclic_controller_running(unsigned bus);
 /* Worker-only peek; returns DCU_CAN_BUS_COUNT if no head predates before_us. */
 unsigned dcu_can_oldest_rx_head(uint32_t buses, uint32_t before_us, uint32_t *wire_id);
 bool dcu_can_receive(unsigned bus, dcu_can_frame_t *frame, dcu_can_rx_stamp_t *stamp);
@@ -112,7 +113,8 @@ dcu_can_tx_id_t dcu_can_submit_batch(unsigned bus, const dcu_can_batch_item_t *i
 /* One entry per bus; zero count skips it. Start ready buses before any successor can launch. */
 void dcu_can_submit_batches(dcu_can_bus_batch_t batches[DCU_CAN_BUS_COUNT], uint32_t cutoff_us);
 /* Worker only. Writes dedicated message RAM, never requests TX or reserves an ID. */
-void dcu_can_preload_batch(unsigned bus, const dcu_can_batch_item_t *items, unsigned count, uint32_t sequence);
+void dcu_can_preload_batch(unsigned bus, const dcu_can_batch_item_t *items, unsigned count,
+                           uint32_t sequence, uint32_t image_sequence);
 void dcu_can_gap_elapsed_isr(void);
 /* Consume one terminal event. CANCELLED means revoked, not that the frame
  * could not have appeared on the bus during a cancellation race. */

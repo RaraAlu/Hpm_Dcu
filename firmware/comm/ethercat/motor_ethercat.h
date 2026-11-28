@@ -10,7 +10,7 @@ extern "C" {
 
 /* Worker-owned; ISR paths use the cycle/CAN handoff instead. */
 /* Returns false only while a staged PDO still awaits processing. */
-bool motor_control_process(void);
+bool motor_control_process(uint32_t now_us);
 void motor_control_operational(bool operational);
 void motor_control_discard_profile(void);
 void motor_control_cycle_fault(void);
@@ -18,8 +18,8 @@ void motor_control_raw_link_lost(void);
 void motor_control_mailbox_stopped(void);
 void motor_control_output(const void *data);
 bool motor_control_latched_output(const void *data, bool same_image_sequence);
-bool motor_control_preview_supported(void);
-bool motor_control_preview(const void *data, uint32_t image_sequence);
+uint8_t *motor_control_preview_buffer(uint16_t bytes);
+bool motor_control_preview(uint32_t image_sequence);
 bool motor_control_event_pdo(void);
 uint16_t motor_control_event_bytes(void);
 bool motor_control_prepare_event_input(bool allow_empty, bool *has_frame);
