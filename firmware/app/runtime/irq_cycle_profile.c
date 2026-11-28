@@ -21,9 +21,54 @@ static volatile struct {
     bench_result_t operations[BENCH_COUNT];
 } preop_profile PROFILE_RAM;
 
-DCU_FAST_CODE void dcu_profile_irq(unsigned source, uint32_t epoch, uint32_t elapsed)
+/* Single worker timeline. Interrupts only append intervals, which the reader
+ * unions offline so nested interrupts are not charged twice. */
+static volatile struct {
+    uint32_t command, image, start, ends[3], count;
+    uint32_t writes[4][2], intervals[32][3];
+} preview_phases PROFILE_RAM;
+static uint32_t preview_open;
+
+void dcu_profile_preview_begin(uint32_t command, uint32_t image)
 {
+    if (profile_shot.epoch) return;
+    preview_phases.command = command;
+    preview_phases.image = image;
+    preview_phases.count = 0;
+    for (unsigned bus = 0; bus < 4; ++bus)
+        preview_phases.writes[bus][0] = preview_phases.writes[bus][1] = 0;
+    __atomic_store_n(&preview_open, 1U, __ATOMIC_RELEASE);
+    preview_phases.start = dcu_profile_cycle();
+}
+
+void dcu_profile_preview_mark(unsigned boundary)
+{
+    if (!__atomic_load_n(&preview_open, __ATOMIC_ACQUIRE)) return;
+    preview_phases.ends[boundary] = dcu_profile_cycle();
+    if (boundary == PREVIEW_LOADED) __atomic_store_n(&preview_open, 0U, __ATOMIC_RELEASE);
+}
+
+void dcu_profile_preview_write(unsigned bus, uint32_t begin, uint32_t end)
+{
+    if (__atomic_load_n(&preview_open, __ATOMIC_ACQUIRE)) {
+        preview_phases.writes[bus][0] = begin;
+        preview_phases.writes[bus][1] = end;
+    }
+}
+
+DCU_FAST_CODE void dcu_profile_irq(unsigned source, uint32_t epoch, uint32_t begin, uint32_t end)
+{
+    if (__atomic_load_n(&preview_open, __ATOMIC_ACQUIRE) &&
+        source != PROFILE_GPTMR2_PERIODIC && source != PROFILE_GPTMR2_GAP) {
+        unsigned i = __atomic_fetch_add(&preview_phases.count, 1U, __ATOMIC_RELAXED);
+        if (i < 32) {
+            preview_phases.intervals[i][0] = source;
+            preview_phases.intervals[i][1] = begin;
+            preview_phases.intervals[i][2] = end;
+        }
+    }
     if (!epoch) return;
+    const uint32_t elapsed = end - begin;
     volatile irq_stat_t *row = &irq_profile[epoch & 1U][source];
     if (row->epoch != epoch) *row = (irq_stat_t){.epoch = epoch};
     ++row->count;
@@ -31,9 +76,9 @@ DCU_FAST_CODE void dcu_profile_irq(unsigned source, uint32_t epoch, uint32_t ela
     if (elapsed > row->max_cycles) row->max_cycles = elapsed;
 }
 
-DCU_FAST_CODE void dcu_profile_mtimer_end(uint32_t epoch, uint32_t elapsed)
+DCU_FAST_CODE void dcu_profile_mtimer_end(uint32_t epoch, uint32_t begin, uint32_t end)
 {
-    dcu_profile_irq(PROFILE_MTIMER, epoch, elapsed);
+    dcu_profile_irq(PROFILE_MTIMER, epoch, begin, end);
 }
 
 DCU_FAST_CODE void dcu_profile_sync(uint32_t epoch)

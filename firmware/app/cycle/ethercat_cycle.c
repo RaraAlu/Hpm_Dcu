@@ -710,7 +710,7 @@ static void preview_ready_sm2(void)
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
         preview_begin_us = dcu_time_now_us();
 #endif
-        const bool prepared = motor_control_preview(image);
+        const bool prepared = motor_control_preview(image, runtime.preview_sequence);
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
         preview_eligible = prepared;
         preview_end_us = dcu_time_now_us();

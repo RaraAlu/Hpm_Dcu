@@ -355,7 +355,7 @@ void ecat_sync0_isr(void)
     /* call handler in SSC */
     dcu_cycle_sync0_isr();
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
-    dcu_profile_irq(PROFILE_SYNC0, dcu_profile_epoch, dcu_profile_cycle() - start);
+    dcu_profile_irq(PROFILE_SYNC0, dcu_profile_epoch, start, dcu_profile_cycle());
 #endif
 
     /* callback */

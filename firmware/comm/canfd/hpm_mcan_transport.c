@@ -930,7 +930,14 @@ void dcu_can_preload_batch(unsigned bus, const dcu_can_batch_item_t *items, unsi
 {
     if (bus >= DCU_CAN_BUS_COUNT) return;
     atomic_store(&s_preload[bus].count, 0U);
-    if (!items || !batch_ready(bus, count) || !write_batch(bus, items, count)) return;
+    if (!items || !batch_ready(bus, count)) return;
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    uint32_t begin = dcu_profile_cycle();
+#endif
+    if (!write_batch(bus, items, count)) return;
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    dcu_profile_preview_write(bus, begin, dcu_profile_cycle());
+#endif
     for (unsigned i = 0; i < count; ++i) {
         s_preload[bus].owner[i] = items[i].owner;
         s_preload[bus].frame[i] = *items[i].frame;

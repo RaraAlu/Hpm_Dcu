@@ -29,7 +29,7 @@ if(CONFIG_IRQ_CYCLE_PROFILE)
         set(anchor "\n${indent}portUPDATE_MTIMER_COMPARE_REGISTER\n")
         dcu_profile_replace("${anchor}" "\n${indent}csrr s2, mcycle\n${indent}lw s3, dcu_profile_epoch${anchor}")
     endforeach()
-    set(finish "csrr a1, mcycle\n    sub a1, a1, s2\n    mv a0, s3\n    call dcu_profile_mtimer_end")
+    set(finish "csrr a2, mcycle\n    mv a1, s2\n    mv a0, s3\n    call dcu_profile_mtimer_end")
     dcu_profile_replace("exit_without_context_switch:\n" "exit_without_context_switch:\n    ${finish}\n")
     dcu_profile_replace("beqz a0, processed_source " "beqz a0, dcu_profile_timer_done ")
     dcu_profile_replace("call vTaskSwitchContext\n        j processed_source\n\n#endif /* portasmHAS_MTIME */"

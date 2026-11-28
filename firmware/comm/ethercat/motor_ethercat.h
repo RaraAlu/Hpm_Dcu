@@ -19,7 +19,7 @@ void motor_control_mailbox_stopped(void);
 void motor_control_output(const void *data);
 bool motor_control_latched_output(const void *data, bool same_image_sequence);
 bool motor_control_preview_supported(void);
-bool motor_control_preview(const void *data);
+bool motor_control_preview(const void *data, uint32_t image_sequence);
 bool motor_control_event_pdo(void);
 uint16_t motor_control_event_bytes(void);
 bool motor_control_prepare_event_input(bool allow_empty, bool *has_frame);

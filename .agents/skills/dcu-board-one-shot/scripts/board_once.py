@@ -278,6 +278,7 @@ def run_shot(args):
     contract = build / "firmware/profile-contract/protocol/ethercat"
     elf = build / "output/dcu.elf"
     profiling = args.preset == "hpm-release-irq-profile"
+    require(not args.preview_phases or args.step_one, "preview phases require --step-one")
     require(args.confirm_isolated, "explicit --confirm-isolated is required for any J-Link or live run")
     require(not args.rk.startswith("-"), "invalid SSH host")
     require(Path(args.rk_repo).is_absolute(), "--rk-repo must be an absolute path")
@@ -298,6 +299,9 @@ def run_shot(args):
         if args.step_one:
             require(profiling, "step one requires the IRQ profiling preset")
             symbols.update(locate_symbols(elf, {"preview_shot": ("preview_shot", 40)}))
+            if args.preview_phases:
+                import preview_phases
+                symbols.update(locate_symbols(elf, {"preview_phases": ("preview_phases", preview_phases.RECORD.size)}))
         image_sha = sha(elf)
         require(remote(args, run / "rk-preflight.log", "check", manifest, 30) == 0, "RK preflight failed")
         with protected_server(args, run, image_sha) as image:
@@ -331,6 +335,10 @@ def run_shot(args):
                 if args.step_one:
                     preview = preview_result(run, json.loads((run / "verdict.json").read_bytes()), irq)
                     (run / "preview.json").write_text(json.dumps(preview, indent=2) + "\n")
+                    if args.preview_phases:
+                        phases = preview_phases.summarize((run / "preview_phases.bin").read_bytes(), preview,
+                                                         preop_results(run)["cpu_hz"])
+                        (run / "preview-phases.json").write_text(json.dumps(phases, indent=2) + "\n")
                     passed = passed and preview["first_requests_within_60_us"]
         print(f"{'PASS' if passed else 'FAIL'}: {run / 'verdict.json'}")
         return 0 if passed else 1
@@ -348,6 +356,7 @@ def main():
     live.add_argument("--preset", choices=("hpm-release", "hpm-release-irq-profile"), default="hpm-release")
     live.add_argument("--build", action="store_true", help="build hpm-release first")
     live.add_argument("--step-one", action="store_true", help="capture command preview and first request timing")
+    live.add_argument("--preview-phases", action="store_true", help="measure preview work and nested interrupt time")
     live.add_argument("--flash", action="store_true", help="protected flash; otherwise verify the installed ELF")
     offline = commands.add_parser("report", help="inspect existing evidence without SSH or J-Link")
     offline.add_argument("directory", type=Path)

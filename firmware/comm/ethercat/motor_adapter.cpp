@@ -1,5 +1,6 @@
 #include "motor_adapter.hpp"
 #include "cycle_config.h"
+#include "irq_cycle_profile.h"
 #include "detail/motor_adapter_state.hpp"
 #include "motor_ethercat.h"
 #include "motor_axis_codec.hpp"
@@ -105,22 +106,36 @@ bool motor_control_preview_supported(void)
     return mode == application::OperatingMode::Motor || mode == application::OperatingMode::MotorWithRaw;
 }
 
-bool motor_control_preview(const void *data)
+bool motor_control_preview(const void *data, uint32_t image_sequence)
 {
     input.prepared = false;
     if (input.pending) return false;
     const auto board = pdo::board(data);
     application::reset_preview(board.CycleSeq);
     if ((board.BoardControl & 3U) != 1U || !board.AxisEnableMask) return false;
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    dcu_profile_preview_begin(board.CycleSeq, image_sequence);
+#else
+    (void)image_sequence;
+#endif
     input.mode = application::mode();
     const size_t bytes = layout::active().bytes(static_cast<unsigned>(input.mode), false);
     std::memcpy(input.wire, data, bytes);
     pdo::decode_cycle(input.wire, input.mode, input.command);
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    dcu_profile_preview_mark(PREVIEW_DECODED);
+#endif
     for (auto mask = input.command.board.enabled_devices & input.command.active_devices; mask; mask &= mask - 1U) {
         const unsigned device = __builtin_ctz(mask);
         application::preview_control(device, input.command.devices[device]);
     }
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    dcu_profile_preview_mark(PREVIEW_ENCODED);
+#endif
     application::preload_preview();
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    dcu_profile_preview_mark(PREVIEW_LOADED);
+#endif
     input.prepared = true;
     return true;
 }

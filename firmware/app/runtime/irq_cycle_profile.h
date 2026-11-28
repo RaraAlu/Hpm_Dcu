@@ -26,7 +26,11 @@ static inline uint32_t dcu_profile_instret(void)
     __asm volatile("csrr %0, minstret" : "=r"(value) :: "memory");
     return value;
 }
-void dcu_profile_irq(unsigned source, uint32_t epoch, uint32_t elapsed);
+void dcu_profile_irq(unsigned source, uint32_t epoch, uint32_t begin, uint32_t end);
+enum dcu_preview_boundary { PREVIEW_DECODED, PREVIEW_ENCODED, PREVIEW_LOADED };
+void dcu_profile_preview_begin(uint32_t command, uint32_t image);
+void dcu_profile_preview_mark(unsigned boundary);
+void dcu_profile_preview_write(unsigned bus, uint32_t begin, uint32_t end);
 void dcu_profile_sync(uint32_t epoch);
 void dcu_profile_select(uint32_t epoch, uint32_t sync_us, uint32_t sequence, uint32_t prepare_max, uint32_t write_max);
 void dcu_profile_stop(void);
@@ -53,7 +57,7 @@ bool dcu_profile_stage_bench(unsigned device);
 
 #define DCU_PROFILE_BEGIN() const uint32_t profile_start = dcu_profile_cycle(); \
                             const uint32_t profile_epoch = dcu_profile_epoch
-#define DCU_PROFILE_END(source) dcu_profile_irq(source, profile_epoch, dcu_profile_cycle() - profile_start)
+#define DCU_PROFILE_END(source) dcu_profile_irq(source, profile_epoch, profile_start, dcu_profile_cycle())
 #ifdef __cplusplus
 }
 #endif
