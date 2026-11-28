@@ -7,8 +7,10 @@ RECORD = struct.Struct("<111I")
 CLOCK = struct.Struct("<5I")
 DISPATCH = struct.Struct("<13I")
 STARTUP = struct.Struct("<2I")
+TAIL = struct.Struct("<I")
 RECORD_SIZES = (RECORD.size, RECORD.size + CLOCK.size, RECORD.size + CLOCK.size + DISPATCH.size,
-                RECORD.size + CLOCK.size + DISPATCH.size + STARTUP.size)
+                RECORD.size + CLOCK.size + DISPATCH.size + STARTUP.size,
+                RECORD.size + CLOCK.size + DISPATCH.size + STARTUP.size + TAIL.size)
 
 
 def summarize(data, preview, hz):
@@ -21,9 +23,12 @@ def summarize(data, preview, hz):
         if (epoch, sequence) != (preview["epoch"], preview["command"]) or not tick_hz:
             raise ValueError("dispatch timeline belongs to a different latch or lacks a clock")
         labels = ["acquired", "decoded", "accepted", "staging"] + [f"can{i}_txbar" for i in range(4)]
-        if len(data) == RECORD_SIZES[3]:
+        if len(data) >= RECORD_SIZES[3]:
             ticks.extend(STARTUP.unpack_from(data, RECORD_SIZES[2]))
             labels.extend(("gateway", "startup_checked"))
+        if len(data) == RECORD_SIZES[4]:
+            ticks.extend(TAIL.unpack_from(data, RECORD_SIZES[3]))
+            labels.append("tail_fill_begin")
         dispatch["from_latch_us"] = {label: ticks[i] * 1e6 / tick_hz for i, label in enumerate(labels)
                                      if mask & (1 << i)}
         dispatch["all_three_within_60_us"] = all(mask & (1 << i) and ticks[i] * 1000000 <= 60 * tick_hz

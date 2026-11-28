@@ -48,6 +48,8 @@ struct CycleCommand {
     ChannelCommand channels[DCU_DEVICE_CAN_BUS_COUNT]{};
     motor::Command devices[DCU_MOTOR_DEVICE_CAPACITY]{};
     uint32_t active_devices{};
+    // Decoded intent only. Ownership, permits and device state are checked on acceptance.
+    uint32_t arm_requested{}, cyclic_mit_requested{}, zero_mit_requested{};
     RawCanBatch raw[DCU_DEVICE_CAN_BUS_COUNT]{};
 };
 struct ProcessResult {

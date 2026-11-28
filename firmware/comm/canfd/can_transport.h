@@ -34,8 +34,8 @@ typedef struct {
     unsigned count;
     dcu_can_tx_id_t first_id; /* Output: zero if this bus did not start. */
     uint32_t submit_us;       /* First request time when batch sampling is enabled. */
-    bool use_preview;         /* Caller matched the latched slot and all effective commands. */
-    bool reused_ram;          /* Output: the submitted batch used the prewritten elements. */
+    bool head_prepacked;      /* Latched image and effective first command matched. */
+    bool head_reused_ram;     /* Output: the first request used its prewritten frame. */
     uint32_t sequence;
 } dcu_can_bus_batch_t;
 
@@ -107,14 +107,14 @@ void dcu_can_cancel(unsigned bus);
 void dcu_can_cancel_from_isr(unsigned bus);
 bool dcu_can_cancel_tx(unsigned bus, dcu_can_tx_id_t id);
 dcu_can_tx_id_t dcu_can_submit(unsigned bus, unsigned device, const dcu_can_frame_t *frame);
-/* All or none. Contiguous IDs identify individual results; only the first TXBAR is issued here. */
+/* All owners are admitted together. Once the head starts, its contiguous IDs
+ * remain valid even if a later write fails and the suffix retires cancelled. */
 dcu_can_tx_id_t dcu_can_submit_batch(unsigned bus, const dcu_can_batch_item_t *items, unsigned count,
                                      uint32_t cutoff_us);
 /* One entry per bus; zero count skips it. Start ready buses before any successor can launch. */
 void dcu_can_submit_batches(dcu_can_bus_batch_t batches[DCU_CAN_BUS_COUNT], uint32_t cutoff_us);
 /* Worker only. Writes dedicated message RAM, never requests TX or reserves an ID. */
-void dcu_can_preload_batch(unsigned bus, const dcu_can_batch_item_t *items, unsigned count,
-                           uint32_t sequence, uint32_t image_sequence);
+void dcu_can_preload_head(unsigned bus, const dcu_can_batch_item_t *head, uint32_t sequence, uint32_t image_sequence);
 void dcu_can_gap_elapsed_isr(void);
 /* Consume one terminal event. CANCELLED means revoked, not that the frame
  * could not have appeared on the bus during a cancellation race. */

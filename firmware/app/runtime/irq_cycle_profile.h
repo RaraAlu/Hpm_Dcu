@@ -35,7 +35,7 @@ void dcu_profile_preview_time(uint32_t elapsed, bool direct, uint32_t span_ticks
 enum dcu_dispatch_boundary {
     DISPATCH_ACQUIRED, DISPATCH_DECODED, DISPATCH_ACCEPTED, DISPATCH_STAGING,
     DISPATCH_REQUEST_BASE, DISPATCH_GATEWAY = DISPATCH_REQUEST_BASE + 4,
-    DISPATCH_STARTUP_CHECKED, DISPATCH_BOUNDARIES
+    DISPATCH_STARTUP_CHECKED, DISPATCH_TAIL_FILL, DISPATCH_BOUNDARIES
 };
 void dcu_profile_dispatch_begin(uint32_t epoch, uint32_t sequence, uint32_t latch_ticks);
 void dcu_profile_dispatch_mark(unsigned boundary);

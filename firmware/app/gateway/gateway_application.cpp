@@ -181,6 +181,7 @@ void GatewayApplication::preview_control(unsigned device, const motor::Command &
         devices_[device].preview_control(command, preview_.controls[device].frame)) {
         preview_.controls[device].command = command;
         preview_.controls[device].counter = devices_[device].preview_counter();
+        preview_.controls[device].exact_zero_pdo = devices_[device].is_zero_pdo(command);
 #if defined(CONFIG_CAN_BATCH_SAMPLE)
         preview_.encoded_us[device] = sample_encoded_time(preview_.clock, !preview_.mask);
 #endif
@@ -191,16 +192,15 @@ void GatewayApplication::preview_control(unsigned device, const motor::Command &
 void GatewayApplication::preload_preview(unsigned bus, uint32_t image_sequence)
 {
     if (bus >= DCU_DEVICE_CAN_BUS_COUNT) return;
-    dcu_can_batch_item_t items[DCU_MOTOR_DEVICES_PER_BUS];
-    unsigned count = 0;
     for (unsigned index = 0; index < bus_device_count_[bus]; ++index) {
         unsigned device = devices_on_bus_[bus][index];
         if (!(preview_.mask & (1U << device))) continue;
         auto &frame = preview_.controls[device].frame;
         frame.flags = state_.channels[bus].frame_format ? DCU_CAN_FLAG_FD | DCU_CAN_FLAG_BRS : 0;
-        items[count++] = {index, &frame};
+        const dcu_can_batch_item_t head{index, &frame};
+        dcu_can_preload_head(bus, &head, preview_.sequence, image_sequence);
+        break;
     }
-    if (count) dcu_can_preload_batch(bus, items, count, preview_.sequence, image_sequence);
 }
 
 void GatewayApplication::fault_cyclic_feedback(uint32_t missing)
@@ -398,21 +398,23 @@ DCU_FAST_CODE bool GatewayApplication::accept_candidate(const CycleCommand &cand
         stop_neutral_run(true);
         return false;
     }
-    if (state_.mode != OperatingMode::Raw)
-        for (unsigned a = 0; a < device_count_; a++) {
-            const auto &command = candidate.devices[a];
-            const unsigned bus = devices_[a].bus();
-            const auto &channel = candidate.channels[bus];
-            if (!(command.control_bits & motor::Arm) || (command.control_bits & motor::Stop) ||
-                !(channel.control_bits & 1) || (channel.control_bits & 2) ||
-                !(b.enabled_channels & (1u << bus)) || !(b.enabled_devices & candidate.active_devices & (1u << a))) {
-                devices_[a].stop(0);
-                if (neutral_run_.active & (1U << a)) stop_neutral_run(true);
-            }
-        }
     unsigned enabled_channels = 0;
-    for (unsigned c = 0; c < DCU_DEVICE_CAN_BUS_COUNT; ++c)
+    uint32_t requested_routes = 0;
+    for (unsigned c = 0; c < DCU_DEVICE_CAN_BUS_COUNT; ++c) {
         if (state_.channels[c].enabled) enabled_channels |= 1u << c;
+        if ((b.enabled_channels & (1U << c)) && (candidate.channels[c].control_bits & 3U) == 1U)
+            requested_routes |= routes_[c].members;
+    }
+    const uint32_t requested_devices = requested_routes & b.enabled_devices & candidate.active_devices;
+    if (state_.mode != OperatingMode::Raw) {
+        const uint32_t inventory = static_cast<uint32_t>((uint64_t{1} << device_count_) - 1U);
+        for (uint32_t stopped = inventory & ~(requested_devices & candidate.arm_requested);
+             stopped; stopped &= stopped - 1U) {
+            const unsigned a = __builtin_ctz(stopped);
+            devices_[a].stop(0);
+            if (neutral_run_.active & (1U << a)) stop_neutral_run(true);
+        }
+    }
     if (!b.layout_valid || (b.control_bits & ~7u) || (b.enabled_channels & ~enabled_channels) || !b.lease_ms || b.lease_ms > state_.config.max_command_lease_ms) {
         state_.board_fault |= 64;
         stop_all(9);
@@ -444,9 +446,9 @@ DCU_FAST_CODE bool GatewayApplication::accept_candidate(const CycleCommand &cand
         for (unsigned j = 0; j < bus_device_count_[c]; ++j) {
             const unsigned a = devices_on_bus_[c][j];
             const auto &cmd = candidate.devices[a];
-            bool permit = valid && !stop && (b.enabled_channels & (1u << c)) && (b.enabled_devices & (1u << a)) && (ch.control_bits & 1) && !(ch.control_bits & 2) && (candidate.active_devices & (1u << a));
+            const uint32_t bit = 1U << a;
+            const bool permit = valid && (requested_devices & bit);
             if (devices_[a].neutral_mit_only()) {
-                const uint32_t bit = 1U << a;
                 if (neutral_run_.closed & bit) continue;
                 const bool allowed = next_cycle && state_.owner == OWNER_PDO && permit && !b.unmapped_device_requested &&
                     ch.period_us == policy::neutral_mit_period_us && neutral_window_open(dcu_time_now_us());
@@ -468,11 +470,10 @@ DCU_FAST_CODE bool GatewayApplication::accept_candidate(const CycleCommand &cand
                     continue;
                 }
                 if (!raw_only(state_.mode) && permit && cyclic_.period_us == ch.period_us &&
-                    (timestamped_motors_ & (1U << a)) && cmd.mode == motor::ControlMode::Impedance &&
-                    (cmd.control_bits & (motor::Arm | motor::StartMotion | motor::Stop)) ==
-                        (motor::Arm | motor::StartMotion)) {
-                    cyclic_.required |= 1U << a;
-                    if (devices_[a].is_zero_pdo(cmd)) cyclic_.zero_commands |= 1U << a;
+                    (timestamped_motors_ & candidate.cyclic_mit_requested & bit)) {
+                    cyclic_.required |= bit;
+                    if (devices_[a].zero_pdo_only() && (candidate.zero_mit_requested & bit))
+                        cyclic_.zero_commands |= bit;
                     cyclic_.buses |= 1U << c;
                     cyclic_.tx_eof[a] = {};
                 }
@@ -778,7 +779,7 @@ DCU_FAST_CODE void GatewayApplication::submit_cyclic_batches(unsigned buses, uin
         if (count && scheduler.can_afford(total_cost)) {
             batches[c].items = items[c];
             batches[c].count = count;
-            batches[c].use_preview = cyclic_.prepacked[c] == cyclic_.queued[c];
+            batches[c].head_prepacked = cyclic_.prepacked[c] & (1U << items[c][0].owner);
             batches[c].sequence = state_.last_cycle;
             ready |= 1U << c;
         }
@@ -802,7 +803,7 @@ DCU_FAST_CODE void GatewayApplication::submit_cyclic_batches(unsigned buses, uin
             if (batch.first_id) {
                 DCU_BATCH_SAMPLE(a, queued_us = batch.submit_us);
                 // Bit 0: driver preview. Bit 1: this TX actually reused dedicated message RAM.
-                if (batch.reused_ram) DCU_BATCH_SAMPLE(a, preview |= 2U);
+                if (!i && batch.head_reused_ram) DCU_BATCH_SAMPLE(a, preview |= 2U);
                 schedule_[c].control_submitted(bus_device_index, now_us, cyclic_.period_us, !device.control_sent(), costs[c][i]);
                 device.control_submitted(now, batch.first_id + i);
                 cyclic_.submitted |= 1U << a;

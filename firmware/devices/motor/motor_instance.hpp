@@ -14,6 +14,7 @@ struct ControlPreview {
     Command command;
     CanFrame frame;
     uint8_t counter;
+    bool exact_zero_pdo;
 };
 
 struct MotorPublication {

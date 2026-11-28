@@ -52,7 +52,7 @@ bool MotorInstance::bind(unsigned device, const MotorConfiguration &configuratio
         zero.mode = ControlMode::Impedance;
         zero.control_bits = Arm | StartMotion;
         zero_frame_counter_ = driver_->preview_counter();
-        zero_frame_valid_ = driver_->encode(zero, zero_frame_) == Result::Ok;
+        zero_frame_valid_ = within_limits(zero, route_) && driver_->encode(zero, zero_frame_) == Result::Ok;
     }
     return true;
 }
@@ -191,8 +191,15 @@ bool MotorInstance::accept(const Command &intent, bool permit, uint32_t now, Can
     // Acquiring a motor sample is not necessary to encode or transmit it.
     if (cyclic && is_zero_pdo(intent)) {
         if (control_tx_id_ || !feedback_limits_ok(*s, route_.current_limit_dA) ||
-            !dcu_can_cyclic_controller_running(bus_) || !within_limits(intent, route_) || !pack(intent))
+            !dcu_can_cyclic_controller_running(bus_) || (!zero_frame_valid_ && !within_limits(intent, route_)))
             return false;
+        // Both exact-zero classifications cover every command field. Rebinding
+        // rebuilds the limits/template; the wire counter is always checked live.
+        const auto counter = driver_->preview_counter();
+        used_preview = preview && preview->exact_zero_pdo && preview->counter == counter;
+        if (used_preview) *cyclic = preview->frame;
+        else if (zero_frame_valid_ && zero_frame_counter_ == counter) *cyclic = zero_frame_;
+        else if (driver_->encode(intent, *cyclic) != Result::Ok) return false;
         x->command = x->startup_command = intent;
         x->active_ms = now;
         x->phase = MotorPhase::StartupQueued;

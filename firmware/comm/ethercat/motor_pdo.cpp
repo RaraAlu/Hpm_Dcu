@@ -7,6 +7,7 @@
 #include "gateway_application.hpp"
 #include "motor_dictionary.hpp"
 #include "motor_adapter.hpp"
+#include "motor_limits.hpp"
 #include "motor_pdo_codec.hpp"
 #include <dcu_sideband.hpp>
 #include "motor_axis_codec.hpp"
@@ -338,6 +339,7 @@ void decode_cycle(const void *image, app::gateway_application::OperatingMode mod
         b.InterfaceVersion == MC_INTERFACE_VERSION && !b.Reserved0 && !b.Reserved1 &&
         !b.Reserved2 && !b.Reserved3 && !b.Reserved4 && !(b.AxisEnableMask >> ENCOS_AXIS_COUNT)};
     command.active_devices = 0;
+    command.arm_requested = command.cyclic_mit_requested = command.zero_mit_requested = 0;
     command.board.unmapped_device_requested = b.AxisEnableMask != 0;
     if (mode == app::gateway_application::OperatingMode::Raw) {
         for (unsigned c = 0; c < ENCOS_CHANNEL_COUNT; ++c)
@@ -357,7 +359,15 @@ void decode_cycle(const void *image, app::gateway_application::OperatingMode mod
             const uint32_t bit = 1U << slot.slot;
             if (b.AxisEnableMask & bit) command.board.enabled_devices |= 1U << slot.device;
             if (requested_slots & bit) command.active_devices |= 1U << slot.device;
-            command.devices[slot.device] = motor_axis_codec::command(load<mc_axis_rx_t>(image, slot.rx_offset));
+            auto &cmd = command.devices[slot.device];
+            cmd = motor_axis_codec::command(load<mc_axis_rx_t>(image, slot.rx_offset));
+            const uint32_t device_bit = 1U << slot.device;
+            if ((cmd.control_bits & (motor::Arm | motor::Stop)) != motor::Arm) continue;
+            command.arm_requested |= device_bit;
+            if (!(cmd.control_bits & motor::StartMotion) || cmd.mode != motor::ControlMode::Impedance) continue;
+            command.cyclic_mit_requested |= device_bit;
+            if (cmd.control_bits == (motor::Arm | motor::StartMotion) && motor::is_zero_mit(cmd))
+                command.zero_mit_requested |= device_bit;
         }
         command.board.unmapped_device_requested = (b.AxisEnableMask & ~publication.wire.command_axes) != 0;
         if (mode == app::gateway_application::OperatingMode::MotorWithRaw)

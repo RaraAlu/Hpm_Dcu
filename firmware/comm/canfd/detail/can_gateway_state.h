@@ -31,7 +31,7 @@ typedef struct {
 typedef struct {
     unsigned next, count, unretired;
     uint32_t cutoff_us, eof_tick;
-    bool armed;
+    bool armed, tail_ready;
 } paced_tx_t;
 
 typedef struct {
