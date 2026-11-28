@@ -662,6 +662,9 @@ static DCU_FAST_CODE bool launch_paced(unsigned bus)
         mcan_send_add_request(base, i);
         fenceiorw();
         const uint32_t after = base->ATB;
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+        if (!i) dcu_profile_dispatch_mark(DISPATCH_REQUEST_BASE + bus);
+#endif
         if (i) {
             const uint32_t gap = before - b->eof_tick;
             s_feedback_gap_by_slot[bus][slot->in_flight_device] = gap;
@@ -1000,10 +1003,11 @@ DCU_FAST_CODE void dcu_can_submit_batches(dcu_can_bus_batch_t batches[DCU_CAN_BU
     for (; staged; staged &= staged - 1U) {
         const unsigned bus = __builtin_ctz(staged);
         dcu_can_bus_batch_t *b = &batches[bus];
-#if defined(CONFIG_CAN_BATCH_SAMPLE)
-        b->submit_us = dcu_time_now_us();
-#endif
         if (launch_paced(bus)) {
+#if defined(CONFIG_CAN_BATCH_SAMPLE)
+            /* Upper bound: TXBAR has been written and the I/O fence completed. */
+            b->submit_us = dcu_time_now_us();
+#endif
             b->first_id = s_tx_serial[bus] + 1U;
             s_tx_serial[bus] += b->count;
         } else {

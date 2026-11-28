@@ -187,20 +187,19 @@ void GatewayApplication::preview_control(unsigned device, const motor::Command &
     }
 }
 
-void GatewayApplication::preload_preview()
+void GatewayApplication::preload_preview(unsigned bus)
 {
-    for (unsigned c = 0; c < DCU_DEVICE_CAN_BUS_COUNT; ++c) {
-        dcu_can_batch_item_t items[DCU_MOTOR_DEVICES_PER_BUS];
-        unsigned count = 0;
-        for (unsigned bus_device_index = 0; bus_device_index < bus_device_count_[c]; ++bus_device_index) {
-            unsigned device = devices_on_bus_[c][bus_device_index];
-            if (!(preview_.mask & (1U << device))) continue;
-            auto &frame = preview_.controls[device].frame;
-            frame.flags = state_.channels[c].frame_format ? DCU_CAN_FLAG_FD | DCU_CAN_FLAG_BRS : 0;
-            items[count++] = {bus_device_index, &frame};
-        }
-        if (count) dcu_can_preload_batch(c, items, count, preview_.sequence);
+    if (bus >= DCU_DEVICE_CAN_BUS_COUNT) return;
+    dcu_can_batch_item_t items[DCU_MOTOR_DEVICES_PER_BUS];
+    unsigned count = 0;
+    for (unsigned index = 0; index < bus_device_count_[bus]; ++index) {
+        unsigned device = devices_on_bus_[bus][index];
+        if (!(preview_.mask & (1U << device))) continue;
+        auto &frame = preview_.controls[device].frame;
+        frame.flags = state_.channels[bus].frame_format ? DCU_CAN_FLAG_FD | DCU_CAN_FLAG_BRS : 0;
+        items[count++] = {index, &frame};
     }
+    if (count) dcu_can_preload_batch(bus, items, count, preview_.sequence);
 }
 
 void GatewayApplication::fault_cyclic_feedback(uint32_t missing)
@@ -433,6 +432,10 @@ DCU_FAST_CODE bool GatewayApplication::accept_candidate(const CycleCommand &cand
         return true;
     }
     neutral_run_.sent_this_cycle = 0;
+#if defined(CONFIG_CAN_BATCH_SAMPLE)
+    dcu_batch_clock_t encode_clock{};
+    bool first_encode = true;
+#endif
     for (unsigned c = 0; c < DCU_DEVICE_CAN_BUS_COUNT; c++) {
         const auto &ch = candidate.channels[c];
         state_.channel_command[c] = ch;
@@ -482,7 +485,11 @@ DCU_FAST_CODE bool GatewayApplication::accept_candidate(const CycleCommand &cand
                 if (wire && accepted && active) {
                     DCU_BATCH_SAMPLE(a, begin(b.sequence, prepacked, cyclic_.deadline_us));
                     wire->flags = state_.channels[c].frame_format ? DCU_CAN_FLAG_FD | DCU_CAN_FLAG_BRS : 0;
-                    DCU_BATCH_SAMPLE(a, encoded_us = prepacked ? preview_.encoded_us[a] : dcu_time_now_us());
+#if defined(CONFIG_CAN_BATCH_SAMPLE)
+                    DCU_BATCH_SAMPLE(a, encoded_us = prepacked ? preview_.encoded_us[a] :
+                                     dcu_batch_sample_us(&encode_clock, first_encode));
+                    if (!prepacked) first_encode = false;
+#endif
                     cyclic_.queued[c] |= 1U << j;
                     if (prepacked) cyclic_.prepacked[c] |= 1U << j;
                 }
@@ -752,12 +759,13 @@ DCU_FAST_CODE void GatewayApplication::submit_cyclic_batches(unsigned buses, uin
         scheduler.refill(now);
         if (!dcu_can_tx_serial_ready(c)) continue;
         unsigned count = 0, total_cost = 0;
+        const bool external_busy = transactions_.external_service_busy(c);
         for (unsigned queued = cyclic_.queued[c]; queued; queued &= queued - 1U) {
             const unsigned bus_device_index = __builtin_ctz(queued);
             const unsigned a = devices_on_bus_[c][bus_device_index];
             if (!devices_[a].active()) { cyclic_.queued[c] &= ~(1U << bus_device_index); continue; }
             const bool zero = cyclic_.zero_commands & (1U << a);
-            if (zero ? transactions_.external_service_busy(c) : transactions_.busy(c, a)) {
+            if (zero ? external_busy : transactions_.busy(c, a)) {
                 count = 0;
                 break;
             }
@@ -775,6 +783,9 @@ DCU_FAST_CODE void GatewayApplication::submit_cyclic_batches(unsigned buses, uin
         }
     }
     if (!ready) return;
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    dcu_profile_dispatch_mark(DISPATCH_STAGING);
+#endif
     dcu_can_submit_batches(batches, cyclic_.deadline_us);
 #if defined(CONFIG_CAN_BATCH_SAMPLE)
     batch_return_us = dcu_time_now_us();
@@ -876,6 +887,9 @@ ProcessResult GatewayApplication::process(const CycleCommand *candidate)
     if (candidate && layout_.switching())
         reject_raw(*candidate);
     result.accepted = candidate && accept_candidate(*candidate, now, result);
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    if (result.accepted && cyclic_.required) dcu_profile_dispatch_mark(DISPATCH_ACCEPTED);
+#endif
     check_timeouts(now);
     if (cyclic_feedback_missing()) {
         const auto reserved_buses = cyclic_.buses;
@@ -1228,7 +1242,7 @@ bool finish_cyclic_publication(Publication &snapshot) { return application.finis
 bool neutral_feedback_pending() { return application.neutral_feedback_pending(); }
 void set_cyclic_feedback_window(uint32_t period, uint32_t deadline) { application.set_cyclic_feedback_window(period, deadline); }
 void reset_preview(uint32_t seq) { application.reset_preview(seq); }
-void preload_preview() { application.preload_preview(); }
+void preload_preview(unsigned bus) { application.preload_preview(bus); }
 void preview_control(unsigned device, const motor::Command &command) { application.preview_control(device, command); }
 uint32_t cyclic_feedback_required() { return application.cyclic_feedback_required(); }
 uint32_t cyclic_feedback_missing() { return application.cyclic_feedback_missing(); }

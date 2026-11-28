@@ -1,5 +1,6 @@
 #include "motor_adapter.hpp"
 #include "cycle_config.h"
+#include "ethercat_cycle.h"
 #include "irq_cycle_profile.h"
 #include "detail/motor_adapter_state.hpp"
 #include "motor_ethercat.h"
@@ -115,8 +116,6 @@ bool motor_control_preview(const void *data, uint32_t image_sequence)
     if ((board.BoardControl & 3U) != 1U || !board.AxisEnableMask) return false;
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
     dcu_profile_preview_begin(board.CycleSeq, image_sequence);
-#else
-    (void)image_sequence;
 #endif
     input.mode = application::mode();
     const size_t bytes = layout::active().bytes(static_cast<unsigned>(input.mode), false);
@@ -132,7 +131,8 @@ bool motor_control_preview(const void *data, uint32_t image_sequence)
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
     dcu_profile_preview_mark(PREVIEW_ENCODED);
 #endif
-    application::preload_preview();
+    for (unsigned bus = 0; bus < DCU_DEVICE_CAN_BUS_COUNT && dcu_cycle_can_preload(image_sequence); ++bus)
+        application::preload_preview(bus);
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
     dcu_profile_preview_mark(PREVIEW_LOADED);
 #endif

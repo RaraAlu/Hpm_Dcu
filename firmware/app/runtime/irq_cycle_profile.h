@@ -32,6 +32,12 @@ void dcu_profile_preview_begin(uint32_t command, uint32_t image);
 void dcu_profile_preview_mark(unsigned boundary);
 void dcu_profile_preview_write(unsigned bus, uint32_t begin, uint32_t end);
 void dcu_profile_preview_time(uint32_t elapsed, bool direct, uint32_t span_ticks);
+enum dcu_dispatch_boundary {
+    DISPATCH_ACQUIRED, DISPATCH_DECODED, DISPATCH_ACCEPTED, DISPATCH_STAGING,
+    DISPATCH_REQUEST_BASE, DISPATCH_BOUNDARIES = DISPATCH_REQUEST_BASE + 4
+};
+void dcu_profile_dispatch_begin(uint32_t epoch, uint32_t sequence, uint32_t latch_ticks);
+void dcu_profile_dispatch_mark(unsigned boundary);
 void dcu_profile_sync(uint32_t epoch);
 void dcu_profile_select(uint32_t epoch, uint32_t sync_us, uint32_t sequence, uint32_t prepare_max, uint32_t write_max);
 void dcu_profile_stop(void);

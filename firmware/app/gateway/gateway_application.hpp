@@ -127,7 +127,7 @@ bool neutral_feedback_pending();
 void set_cyclic_feedback_window(uint32_t period_us, uint32_t deadline_us);
 void reset_preview(uint32_t sequence);
 void preview_control(unsigned device, const motor::Command &command);
-void preload_preview();
+void preload_preview(unsigned bus);
 uint32_t cyclic_feedback_required();
 uint32_t cyclic_feedback_missing();
 void fault_cyclic_feedback(uint32_t missing);

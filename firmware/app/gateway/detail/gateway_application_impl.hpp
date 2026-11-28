@@ -99,7 +99,7 @@ public:
     void set_cyclic_feedback_window(uint32_t period_us, uint32_t deadline_us);
     void preview_control(unsigned device, const motor::Command &command);
     void reset_preview(uint32_t seq) { preview_.mask = 0; preview_.sequence = seq; }
-    void preload_preview();
+    void preload_preview(unsigned bus);
     uint32_t cyclic_feedback_required() const { return cyclic_.required; }
     uint32_t cyclic_feedback_missing() const {
         return cyclic_.required & ~cyclic_.matched;

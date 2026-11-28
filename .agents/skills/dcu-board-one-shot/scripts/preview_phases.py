@@ -5,15 +5,26 @@ import struct
 
 RECORD = struct.Struct("<111I")
 CLOCK = struct.Struct("<5I")
-RECORD_SIZES = (RECORD.size, RECORD.size + CLOCK.size)
+DISPATCH = struct.Struct("<13I")
+RECORD_SIZES = (RECORD.size, RECORD.size + CLOCK.size, RECORD.size + CLOCK.size + DISPATCH.size)
 
 
 def summarize(data, preview, hz):
     if len(data) not in RECORD_SIZES:
         raise ValueError("unknown preview phase record layout")
     command, image, start, decoded, encoded, loaded, count, *tail = RECORD.unpack_from(data)
+    dispatch = {}
+    if len(data) == RECORD_SIZES[-1]:
+        epoch, sequence, tick_hz, _, mask, *ticks = DISPATCH.unpack_from(data, RECORD.size + CLOCK.size)
+        if (epoch, sequence) != (preview["epoch"], preview["command"]) or not tick_hz:
+            raise ValueError("dispatch timeline belongs to a different latch or lacks a clock")
+        labels = ["acquired", "decoded", "accepted", "staging"] + [f"can{i}_txbar" for i in range(4)]
+        dispatch["from_latch_us"] = {label: ticks[i] * 1e6 / tick_hz for i, label in enumerate(labels)
+                                     if mask & (1 << i)}
+        dispatch["all_three_within_60_us"] = all(mask & (1 << i) and ticks[i] * 1000000 <= 60 * tick_hz
+                                                  for i in (5, 6, 7))
     if preview["decision"] in ("not_seen", "not_prepared"):
-        return {"measured": False, "reason": preview["decision"]}
+        return {"measured": False, "reason": preview["decision"], **dispatch}
     if (command, image) != (preview["command"], preview["image_sequence"]):
         raise ValueError("preview phases do not identify the selected command")
     if count > 32:
@@ -64,4 +75,4 @@ def summarize(data, preview, hz):
             raise ValueError("inconsistent preview timestamp measurements")
         result["device_timestamps"] = dict(samples=samples, direct_reads=direct, derived=samples - direct,
                                            wall_us=cycles * 1e6 / hz, anchor_span_us=span * 1e6 / machine_hz)
-    return result
+    return {**result, **dispatch}

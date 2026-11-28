@@ -27,8 +27,31 @@ static volatile struct {
     uint32_t command, image, start, ends[3], count;
     uint32_t writes[4][2], intervals[32][3];
     uint32_t timestamps, direct_reads, sampling_cycles, anchor_span_ticks, machine_hz;
+    uint32_t dispatch_epoch, dispatch_command, dispatch_hz, latch_ticks, dispatch_mask;
+    uint32_t dispatch_ticks[DISPATCH_BOUNDARIES];
 } preview_phases PROFILE_RAM;
 static uint32_t preview_open;
+
+void dcu_profile_dispatch_begin(uint32_t epoch, uint32_t command, uint32_t latch_ticks)
+{
+    if (profile_shot.epoch) return;
+    preview_phases.dispatch_epoch = epoch;
+    preview_phases.dispatch_command = command;
+    preview_phases.dispatch_hz = dcu_time_tick_hz();
+    preview_phases.latch_ticks = latch_ticks;
+    preview_phases.dispatch_mask = 0;
+    dcu_profile_dispatch_mark(DISPATCH_ACQUIRED);
+}
+
+DCU_FAST_CODE void dcu_profile_dispatch_mark(unsigned boundary)
+{
+    if (profile_shot.epoch || preview_phases.dispatch_epoch != dcu_profile_epoch) return;
+    const uint32_t bit = 1U << boundary;
+    if (!(preview_phases.dispatch_mask & bit)) {
+        preview_phases.dispatch_ticks[boundary] = dcu_time_ticks() - preview_phases.latch_ticks;
+        preview_phases.dispatch_mask |= bit;
+    }
+}
 
 void dcu_profile_preview_begin(uint32_t command, uint32_t image)
 {

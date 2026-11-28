@@ -691,13 +691,19 @@ static void raw_pdo_step(void)
     }
 }
 
-static void preview_ready_sm2(void)
+bool dcu_cycle_can_preload(uint32_t image_sequence)
+{
+    return read_handoff(&pipeline.ready) < PDO_PIPELINE_SLOT_COUNT &&
+           read_handoff(&handoff.stage_sequence) == image_sequence;
+}
+
+static bool preview_ready_sm2(void)
 {
     static uint8_t image[PDO_PIPELINE_RX_MAX] __attribute__((aligned(4)));
     if (!runtime.outputs_running || read_handoff(&handoff.sm2_cycles) ||
         read_handoff(&pipeline.ready) >= PDO_PIPELINE_SLOT_COUNT ||
         runtime.preview_sequence == read_handoff(&handoff.stage_sequence) ||
-        !motor_control_preview_supported()) return;
+        !motor_control_preview_supported()) return false;
     // Only the PDI producer can recycle or write the image. Sync0 remains unmasked.
     intc_m_disable_irq(IRQn_ESC);
     const uint32_t index = read_handoff(&pipeline.ready);
@@ -715,10 +721,12 @@ static void preview_ready_sm2(void)
         preview_eligible = prepared;
         preview_end_us = dcu_time_now_us();
 #endif
-        // The task may have been preempted by Sync0 or a replacement PDI during preparation.
-        runtime.preview_complete = prepared && read_handoff(&pipeline.ready) == index &&
-                                   read_handoff(&handoff.stage_sequence) == runtime.preview_sequence;
+        // Sync0 can consume ready while we prepare this private copy. The acquired
+        // generation and complete wire image, not the next ready image, decide reuse.
+        runtime.preview_complete = prepared;
+        return prepared;
     }
+    return false;
 }
 
 dcu_cycle_work_t dcu_cycle_service_pdo_can(uint32_t start)
@@ -742,8 +750,9 @@ dcu_cycle_work_t dcu_cycle_service_pdo_can(uint32_t start)
     // A new SM2 image has a limited lead over Sync0. Keep open feedback and
     // already latched commands first, but do not wait for ordinary SSC work.
     if (!sm2 && !runtime.command_pending && read_handoff(&pipeline.published) &&
-        read_handoff(&pipeline.latched) >= PDO_PIPELINE_SLOT_COUNT && !read_handoff(&pipeline.faults))
-        preview_ready_sm2();
+        read_handoff(&pipeline.latched) >= PDO_PIPELINE_SLOT_COUNT && !read_handoff(&pipeline.faults) &&
+        preview_ready_sm2())
+        start = dcu_time_now_us();
     if (runtime.outputs_running && !cycle_configuration_matches())
         pdo_pipeline_fault(&pipeline, PDO_PIPELINE_CONFIG_CHANGED);
     uint32_t count = take(&handoff.sync0_pending);
@@ -760,7 +769,15 @@ dcu_cycle_work_t dcu_cycle_service_pdo_can(uint32_t start)
     (void)check_faults(start);
     pdo_pipeline_view_t view;
     if (pdo_pipeline_acquire(&pipeline, &view)) {
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+        const uint32_t latch_ticks = read_handoff(&pipeline.latch_ticks);
+#endif
         if (runtime.outputs_running && view.epoch == __atomic_load_n(&pipeline.epoch, __ATOMIC_ACQUIRE)) {
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+            memcpy(&profile_wire_sequence, view.data, sizeof(profile_wire_sequence));
+            profile_sync_us = view.sync_us;
+            if (!sm2) dcu_profile_dispatch_begin(view.epoch, profile_wire_sequence, latch_ticks);
+#endif
             if (!sm2) record_timing(&view);
             const uint32_t cutoff_us = view.sync_us + pdo_pipeline_build_offset(&pipeline);
             motor_control_set_neutral_window(sm2 ? 0U : pipeline.period_ns, cutoff_us);
@@ -770,13 +787,10 @@ dcu_cycle_work_t dcu_cycle_service_pdo_can(uint32_t start)
             volatile dcu_pdo_phase_sample_t *sample = sm2 ? NULL : phase_record_latch(&view, start);
             uint32_t output_begin_us = sample ? dcu_time_now_us() : 0U;
 #endif
-#if defined(CONFIG_IRQ_CYCLE_PROFILE)
-            memcpy(&profile_wire_sequence, view.data, sizeof(profile_wire_sequence));
-            profile_sync_us = view.sync_us;
-#endif
             const bool same_image = !sm2 && runtime.preview_complete && runtime.preview_sequence == view.sequence;
             const bool matched = motor_control_latched_output(view.data, same_image);
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
+            if (!sm2) dcu_profile_dispatch_mark(DISPATCH_DECODED);
             candidate_trace = (preview_trace_t){view.epoch, profile_wire_sequence, view.sequence,
                 view.ready_us, view.sync_us, runtime.preview_sequence, preview_begin_us, preview_end_us, start,
                 runtime.preview_sequence != view.sequence ? PREVIEW_NOT_SEEN :
@@ -838,7 +852,13 @@ dcu_cycle_work_t dcu_cycle_service_pdo_can(uint32_t start)
 
 void dcu_cycle_service_ethercat_al(void)
 {
-    if (!raw_pdo.configured) preview_ready_sm2();
+    if (!raw_pdo.configured && !read_handoff(&handoff.sm2_cycles)) {
+        (void)preview_ready_sm2();
+        if (runtime.outputs_running && read_handoff(&pipeline.latched) < PDO_PIPELINE_SLOT_COUNT) {
+            // One intervening latch gets its normal bounded feedback window before SSC maintenance.
+            while (dcu_cycle_service_pdo_can(dcu_time_now_us()) == DCU_CYCLE_WAIT_CAN_FEEDBACK) {}
+        }
+    }
     uint32_t ticks = take(&handoff.timer_pending);
     if (ticks > DCU_MAX_DEFERRED_SSC_TICKS) {
         if (runtime.outputs_running && !raw_pdo.configured)
