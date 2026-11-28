@@ -6,6 +6,7 @@
 
 ## 调测
 
+- **只在 Git 的输出会影响下一步决策时运行 Git 命令。** 改代码前按需检查相关路径，避免覆盖已有改动；台架排障优先看板上状态、日志和测量值，不用 `git status` 或 `git diff` 检查进度。相关文件和暂存区没有变化时，复用上次结果，不换参数重复查看同一差异。需要比较版本、执行规定的同步检查或准备已授权的提交时，再按相应范围核对。
 - **项目文档统一存放在根目录 `docs/`。** 根目录的 `README.md` 和 `AGENTS.md` 保留为入口；新增或移动文档时更新[文档索引](docs/文档索引.md)。
 - **Ubuntu 只编译，不跑宿主回归。** 生产固件使用 `python3 scripts/dcu.py build --preset hpm-release`。编译不用接板。
 - **J-Link 烧录，HPM 接电机，RK 跑主站。** HPM 是 EtherCAT 从站，通过 CAN FD 接电机；RK3588 用 IgH 和 `DriverModule` 跑 EtherCAT 周期。
