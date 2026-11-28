@@ -152,6 +152,7 @@ void GatewayApplication::set_neutral_window(uint32_t period_ns, uint32_t cutoff_
 void GatewayApplication::set_cyclic_feedback_window(uint32_t period_us, uint32_t deadline_us)
 {
     for (auto &slots : cyclic_.queued) slots = 0;
+    for (auto &slots : cyclic_.prepacked) slots = 0;
     cyclic_.period_us = period_us;
     cyclic_.deadline_us = deadline_us;
     cyclic_.required = cyclic_.zero_commands = cyclic_.submitted = cyclic_.matched = 0;
@@ -163,11 +164,30 @@ void GatewayApplication::set_cyclic_feedback_window(uint32_t period_us, uint32_t
 void GatewayApplication::preview_control(unsigned device, const motor::Command &command)
 {
     if (device < device_count_ && (timestamped_motors_ & (1U << device)) &&
-        devices_[device].supports_legacy_queries() && command.mode == motor::ControlMode::Impedance &&
+        devices_[device].supports_preview() && command.mode == motor::ControlMode::Impedance &&
+        (command.control_bits & (motor::Arm | motor::StartMotion | motor::Stop)) ==
+            (motor::Arm | motor::StartMotion) &&
         devices_[device].preview_control(command, preview_.controls[device].frame)) {
         preview_.controls[device].command = command;
+        preview_.controls[device].counter = devices_[device].preview_counter();
         capture_batch_time(preview_.encoded_us[device]);
         preview_.mask |= 1U << device;
+    }
+}
+
+void GatewayApplication::preload_preview()
+{
+    for (unsigned c = 0; c < DCU_DEVICE_CAN_BUS_COUNT; ++c) {
+        dcu_can_batch_item_t items[DCU_MOTOR_DEVICES_PER_BUS];
+        unsigned count = 0;
+        for (unsigned slot = 0; slot < bus_device_count_[c]; ++slot) {
+            unsigned device = devices_on_bus_[c][slot];
+            if (!(preview_.mask & (1U << device))) continue;
+            auto &frame = preview_.controls[device].frame;
+            frame.flags = state_.channels[c].frame_format ? DCU_CAN_FLAG_FD | DCU_CAN_FLAG_BRS : 0;
+            items[count++] = {slot, &frame};
+        }
+        if (count) dcu_can_preload_batch(c, items, count, preview_.sequence);
     }
 }
 
@@ -452,6 +472,7 @@ DCU_FAST_CODE bool GatewayApplication::accept_candidate(const CycleCommand &cand
                     wire->flags = state_.channels[c].frame_format ? DCU_CAN_FLAG_FD | DCU_CAN_FLAG_BRS : 0;
                     DCU_BATCH_SAMPLE(a, encoded_us = prepacked ? preview_.encoded_us[a] : dcu_time_now_us());
                     cyclic_.queued[c] |= 1U << j;
+                    if (prepacked) cyclic_.prepacked[c] |= 1U << j;
                 }
                 if (accepted && active) result.mirrored_devices |= 1u << a;
             }
@@ -736,6 +757,8 @@ DCU_FAST_CODE void GatewayApplication::submit_cyclic_batches(unsigned buses, uin
         if (count && scheduler.can_afford(total_cost)) {
             batches[c].items = items[c];
             batches[c].count = count;
+            batches[c].use_preview = cyclic_.prepacked[c] == cyclic_.queued[c];
+            batches[c].sequence = state_.last_cycle;
             ready |= 1U << c;
         }
     }
@@ -754,6 +777,8 @@ DCU_FAST_CODE void GatewayApplication::submit_cyclic_batches(unsigned buses, uin
             auto &device = devices_[a];
             if (batch.first_id) {
                 DCU_BATCH_SAMPLE(a, queued_us = batch.submit_us);
+                // Bit 0: driver preview. Bit 1: this TX actually reused dedicated message RAM.
+                if (batch.reused_ram) DCU_BATCH_SAMPLE(a, preview |= 2U);
                 schedule_[c].control_submitted(slot, now_us, cyclic_.period_us, !device.control_sent(), costs[c][i]);
                 device.control_submitted(now, batch.first_id + i);
                 cyclic_.submitted |= 1U << a;
@@ -1191,6 +1216,7 @@ bool finish_cyclic_publication(Publication &snapshot) { return application.finis
 bool neutral_feedback_pending() { return application.neutral_feedback_pending(); }
 void set_cyclic_feedback_window(uint32_t period, uint32_t deadline) { application.set_cyclic_feedback_window(period, deadline); }
 void reset_preview(uint32_t seq) { application.reset_preview(seq); }
+void preload_preview() { application.preload_preview(); }
 void preview_control(unsigned device, const motor::Command &command) { application.preview_control(device, command); }
 uint32_t cyclic_feedback_required() { return application.cyclic_feedback_required(); }
 uint32_t cyclic_feedback_missing() { return application.cyclic_feedback_missing(); }

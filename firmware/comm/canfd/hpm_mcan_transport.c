@@ -96,6 +96,13 @@ static uint32_t s_tx_gap_ticks[DCU_CAN_BUS_COUNT];
 static uint32_t s_tsu_hz[DCU_CAN_BUS_COUNT];
 static uint32_t s_raw_tx_cancelled[DCU_CAN_BUS_COUNT];
 static dcu_can_tx_id_t s_tx_serial[DCU_CAN_BUS_COUNT];
+static struct {
+    dcu_can_tx_id_t first;
+    atomic_uint count;
+    uint32_t sequence;
+    uint8_t owner[CANFD_PACED_SLOTS];
+    dcu_can_frame_t frame[CANFD_PACED_SLOTS];
+} s_preload[DCU_CAN_BUS_COUNT];
 /* First observed protocol error per active bus/boot, read by JTAG with the target halted. */
 static volatile canfd_first_fault_t s_first_fault[DCU_CAN_BUS_COUNT];
 static const uint32_t s_protocol_errors =
@@ -808,6 +815,7 @@ void dcu_can_cancel(unsigned bus)
 {
     if (!dcu_can_channel_config(bus)) return;
     taskENTER_CRITICAL();
+    atomic_store(&s_preload[bus].count, 0U);
     (void)cancel_locked(bus, 0);
     taskEXIT_CRITICAL();
 }
@@ -816,6 +824,7 @@ void dcu_can_cancel_from_isr(unsigned bus)
 {
     if (!dcu_can_channel_config(bus)) return;
     const UBaseType_t saved = portSET_INTERRUPT_MASK_FROM_ISR();
+    atomic_store(&s_preload[bus].count, 0U);
     (void)cancel_locked(bus, 0);
     portCLEAR_INTERRUPT_MASK_FROM_ISR(saved);
 }
@@ -892,13 +901,17 @@ DCU_FAST_CODE dcu_can_tx_id_t dcu_can_submit(unsigned bus, unsigned device, cons
     return id;
 }
 
-static DCU_FAST_CODE bool stage_paced_batch(unsigned bus, const dcu_can_batch_item_t *items,
-                                            unsigned count, uint32_t cutoff_us)
+static DCU_FAST_CODE bool batch_ready(unsigned bus, unsigned count)
 {
     const dcu_can_channel_config_t *channel = dcu_can_channel_config(bus);
-    if (!channel || !channel->timestamp_eof || !items || !count || count > CANFD_PACED_SLOTS ||
-        s_tx_serial[bus] > UINT64_MAX - count || !dcu_can_tx_serial_ready(bus) || dcu_tx_inhibited() ||
-        dcu_can_bus_state(bus) == DCU_CAN_BUS_OFF) return false;
+    return channel && channel->timestamp_eof && count && count <= CANFD_PACED_SLOTS &&
+           s_tx_serial[bus] <= UINT64_MAX - count && !s_chain[bus].count &&
+           !dcu_tx_inhibited() && dcu_can_tx_serial_ready(bus) && dcu_can_bus_state(bus) != DCU_CAN_BUS_OFF;
+}
+
+static DCU_FAST_CODE bool write_batch(unsigned bus, const dcu_can_batch_item_t *items, unsigned count)
+{
+    const dcu_can_channel_config_t *channel = dcu_can_channel_config(bus);
     const dcu_can_tx_id_t first = s_tx_serial[bus] + 1U;
     unsigned owners = 0;
     for (unsigned i = 0; i < count; ++i) {
@@ -910,6 +923,49 @@ static DCU_FAST_CODE bool stage_paced_batch(unsigned bus, const dcu_can_batch_it
         mcan_tx_frame_t tx = format_tx(f, true, (uint8_t)(first + i));
         if (mcan_write_txbuf(s_mcan[bus], i, &tx) != status_success) return false;
     }
+    return true;
+}
+
+void dcu_can_preload_batch(unsigned bus, const dcu_can_batch_item_t *items, unsigned count, uint32_t sequence)
+{
+    if (bus >= DCU_CAN_BUS_COUNT) return;
+    atomic_store(&s_preload[bus].count, 0U);
+    if (!items || !batch_ready(bus, count) || !write_batch(bus, items, count)) return;
+    for (unsigned i = 0; i < count; ++i) {
+        s_preload[bus].owner[i] = items[i].owner;
+        s_preload[bus].frame[i] = *items[i].frame;
+    }
+    s_preload[bus].first = s_tx_serial[bus] + 1U;
+    s_preload[bus].sequence = sequence;
+    taskENTER_CRITICAL();
+    if (!dcu_tx_inhibited()) atomic_store(&s_preload[bus].count, count);
+    taskEXIT_CRITICAL();
+}
+
+static DCU_FAST_CODE bool matches_preload(unsigned bus, const dcu_can_batch_item_t *items, unsigned count)
+{
+    for (unsigned i = 0; i < count; ++i) {
+        const dcu_can_frame_t *f = items[i].frame, *saved = &s_preload[bus].frame[i];
+        if (!f || items[i].owner != s_preload[bus].owner[i] || f->id != saved->id ||
+            f->dlc != saved->dlc || f->flags != saved->flags ||
+            memcmp(f->data, saved->data, dcu_can_dlc_to_bytes(saved->dlc, saved->flags & DCU_CAN_FLAG_FD)))
+            return false;
+    }
+    return true;
+}
+
+static DCU_FAST_CODE bool stage_paced_batch(unsigned bus, dcu_can_bus_batch_t *batch, uint32_t cutoff_us)
+{
+    const unsigned count = batch->count;
+    const dcu_can_batch_item_t *items = batch->items;
+    unsigned cached = atomic_exchange(&s_preload[bus].count, 0U);
+    if (!items || !batch_ready(bus, count)) return false;
+    const dcu_can_tx_id_t first = s_tx_serial[bus] + 1U;
+    bool reuse = batch->use_preview && cached == count && batch->sequence == s_preload[bus].sequence &&
+                 first == s_preload[bus].first &&
+                 matches_preload(bus, items, count);
+    if (!reuse && !write_batch(bus, items, count)) return false;
+    batch->reused_ram = reuse;
     taskENTER_CRITICAL();
     s_chain[bus] = (paced_tx_t){.cutoff_us = cutoff_us, .count = count, .unretired = (1U << count) - 1U};
     for (unsigned i = 0; i < count; ++i)
@@ -926,7 +982,8 @@ DCU_FAST_CODE void dcu_can_submit_batches(dcu_can_bus_batch_t batches[DCU_CAN_BU
         dcu_can_bus_batch_t *b = &batches[bus];
         b->first_id = 0;
         b->submit_us = 0;
-        if (b->count && stage_paced_batch(bus, b->items, b->count, cutoff_us))
+        b->reused_ram = false;
+        if (b->count && stage_paced_batch(bus, b, cutoff_us))
             staged |= 1U << bus;
     }
     if (!staged) return;
@@ -943,6 +1000,7 @@ DCU_FAST_CODE void dcu_can_submit_batches(dcu_can_bus_batch_t batches[DCU_CAN_BU
             b->first_id = s_tx_serial[bus] + 1U;
             s_tx_serial[bus] += b->count;
         } else {
+            b->reused_ram = false;
             memset(s_tx[bus], 0, b->count * sizeof(tx_slot_t));
             s_chain[bus] = (paced_tx_t){0};
         }

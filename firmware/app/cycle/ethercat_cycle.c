@@ -4,6 +4,7 @@
 #include "board.h"
 #include "cfg/ethercat_cycle_policy.h"
 #include "cycle_config.h"
+#include "cycle_timers.h"
 #include "detail/ethercat_cycle_state.h"
 #include "ecat_def.h"
 #include "ecatappl.h"
@@ -298,6 +299,7 @@ uint16_t dcu_cycle_start_outputs(void)
     (void)take(&handoff.sync1_pending);
     write_handoff(&handoff.stage_sequence, 0U);
     runtime.preview_sequence = 0U;
+    runtime.preview_complete = false;
     write_handoff(&handoff.stage_busy, 0U);
     write_handoff(&handoff.stage_done_us, 0U);
     cycle_diagnostics.faults = 0;
@@ -483,6 +485,8 @@ DCU_FAST_CODE void dcu_cycle_sync0_isr(void)
         write_handoff(&handoff.miss_stage_start_us, busy ? read_handoff(&handoff.stage_start_us) : 0U);
     }
     __atomic_fetch_add(&handoff.sync0_pending, 1U, __ATOMIC_RELEASE);
+    if (read_handoff(&pipeline.latched) < PDO_PIPELINE_SLOT_COUNT && read_handoff(&pipeline.enabled))
+        dcu_wake_latched_worker();
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
     dcu_profile_sync(read_handoff(&pipeline.enabled) ? read_handoff(&pipeline.epoch) : 0U);
 #endif
@@ -690,7 +694,12 @@ static void preview_ready_sm2(void)
         memcpy(image, pipeline.slot[index].data, pipeline.output_size);
     }
     intc_m_enable_irq_with_priority(IRQn_ESC, DCU_IRQ_PDI_PRIORITY);
-    if (index < PDO_PIPELINE_SLOT_COUNT) motor_control_preview(image);
+    if (index < PDO_PIPELINE_SLOT_COUNT) {
+        motor_control_preview(image);
+        // The task may have been preempted by Sync0 or a replacement PDI during preparation.
+        runtime.preview_complete = read_handoff(&pipeline.ready) == index &&
+                                   read_handoff(&handoff.stage_sequence) == runtime.preview_sequence;
+    }
 }
 
 dcu_cycle_work_t dcu_cycle_service_pdo_can(uint32_t start)
@@ -741,7 +750,9 @@ dcu_cycle_work_t dcu_cycle_service_pdo_can(uint32_t start)
             memcpy(&profile_wire_sequence, view.data, sizeof(profile_wire_sequence));
             profile_sync_us = view.sync_us;
 #endif
-            motor_control_output(view.data);
+            motor_control_latched_output(view.data, !sm2 && runtime.preview_complete &&
+                                         runtime.preview_sequence == view.sequence);
+            runtime.preview_complete = false;
 #if defined(CONFIG_PDO_PHASE_TRACE)
             if (sample) {
                 uint32_t output_end_us = dcu_time_now_us();

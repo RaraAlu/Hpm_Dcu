@@ -63,6 +63,10 @@ void dcu_worker_timer_start(void)
     config.reload = clock_get_frequency(DCU_WORKER_TIMER_CLOCK) / (1000000U / DCU_WORKER_PERIOD_US);
     gptmr_channel_config(DCU_WORKER_TIMER, DCU_WORKER_TIMER_CHANNEL, &config, false);
     wake_ticks_per_us = clock_get_frequency(DCU_WORKER_TIMER_CLOCK) / 1000000U;
+    config.reload = wake_ticks_per_us;
+    gptmr_channel_config(DCU_WORKER_TIMER, DCU_LATCH_WAKE_CHANNEL, &config, false);
+    gptmr_clear_status(DCU_WORKER_TIMER, GPTMR_CH_RLD_STAT_MASK(DCU_LATCH_WAKE_CHANNEL));
+    gptmr_enable_irq(DCU_WORKER_TIMER, GPTMR_CH_RLD_IRQ_MASK(DCU_LATCH_WAKE_CHANNEL));
     config.reload = UINT32_MAX;
     gptmr_channel_config(DCU_WORKER_TIMER, DCU_CAN_WAKE_CHANNEL, &config, false);
     gptmr_clear_status(DCU_WORKER_TIMER, GPTMR_CH_RLD_STAT_MASK(DCU_CAN_WAKE_CHANNEL));
@@ -76,6 +80,21 @@ DCU_FAST_CODE bool dcu_worker_timer_ack(void)
 {
     uint32_t mask = GPTMR_CH_RLD_STAT_MASK(DCU_WORKER_TIMER_CHANNEL);
     if (!gptmr_check_status(DCU_WORKER_TIMER, mask)) return false;
+    gptmr_clear_status(DCU_WORKER_TIMER, mask);
+    return true;
+}
+
+// Sync0 cannot call FreeRTOS. Channel 2 coalesces latches into a worker-priority IRQ.
+DCU_FAST_CODE void dcu_wake_latched_worker(void)
+{
+    gptmr_start_counter(DCU_WORKER_TIMER, DCU_LATCH_WAKE_CHANNEL);
+}
+
+DCU_FAST_CODE bool dcu_latch_wake_ack(void)
+{
+    const uint32_t mask = GPTMR_CH_RLD_STAT_MASK(DCU_LATCH_WAKE_CHANNEL);
+    if (!gptmr_check_status(DCU_WORKER_TIMER, mask)) return false;
+    gptmr_stop_counter(DCU_WORKER_TIMER, DCU_LATCH_WAKE_CHANNEL);
     gptmr_clear_status(DCU_WORKER_TIMER, mask);
     return true;
 }

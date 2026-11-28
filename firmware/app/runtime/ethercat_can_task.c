@@ -168,6 +168,7 @@ void dcu_worker_timer_isr(void)
     DCU_PROFILE_BEGIN();
     const UBaseType_t mask = portSET_INTERRUPT_MASK_FROM_ISR();
     const bool periodic = dcu_worker_timer_ack();
+    const bool latched = dcu_latch_wake_ack();
     const bool gap = dcu_can_wake_timer_ack();
     if (gap) {
         DCU_PROFILE_BEGIN();
@@ -180,7 +181,7 @@ void dcu_worker_timer_isr(void)
         dcu_cycle_watchdog_isr();
         dcu_notify_ecat_can_from_isr();
         DCU_PROFILE_END(PROFILE_GPTMR2_PERIODIC);
-    }
+    } else if (latched) dcu_notify_ecat_can_from_isr();
     DCU_PROFILE_END(PROFILE_GPTMR2);
 }
 void dcu_rtos_assert(const char *file, unsigned long line)

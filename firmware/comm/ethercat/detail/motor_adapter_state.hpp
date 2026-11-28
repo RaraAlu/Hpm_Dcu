@@ -9,7 +9,7 @@ struct InputState {
     uint8_t wire[pdo_layout::max_output_bytes]{};
     app::gateway_application::CycleCommand command{};
     app::gateway_application::OperatingMode mode{};
-    bool pending{};
+    bool pending{}, prepared{};
 };
 }
 #endif

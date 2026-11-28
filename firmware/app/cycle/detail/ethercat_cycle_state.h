@@ -20,6 +20,7 @@ typedef struct {
     bool command_pending;
     uint16_t ssc_sync0_latch;
     uint32_t pending_epoch, processed_epoch, preview_sequence;
+    bool preview_complete;
 } dcu_cycle_runtime_t;
 
 #define DCU_RAW_PDO_QUEUE_DEPTH 4U

@@ -26,6 +26,8 @@ struct StatusPoll {
 class MotorSessionDriver : public MotorDriver {
 public:
     virtual void control_submitted() {}
+    virtual bool supports_preview() const { return false; }
+    virtual uint8_t preview_counter() const { return 0; }
     virtual bool query_ready(uint32_t now_ms) const = 0;
     virtual bool prepare_start(const Command &, uint32_t now_ms, Command &first) = 0;
     virtual bool start_query(uint32_t now_ms, bool active) = 0;

@@ -13,6 +13,7 @@ struct MotorConfiguration;
 struct ControlPreview {
     Command command;
     CanFrame frame;
+    uint8_t counter;
 };
 
 struct MotorPublication {
@@ -52,6 +53,8 @@ public:
     bool zero_pdo_only() const;
     bool is_zero_pdo(const Command &) const;
     bool supports_legacy_queries() const { return driver_ && driver_->capabilities().legacy_parameter_queries; }
+    bool supports_preview() const { return driver_ && driver_->supports_preview(); }
+    uint8_t preview_counter() const { return driver_->preview_counter(); }
     bool consume_feedback(const CanFrame &, uint32_t timestamp_ms, uint32_t now_ms);
     bool encode_control(dcu_can_frame_t &frame) const;
     bool preview_control(const Command &command, CanFrame &frame) const {

@@ -16,6 +16,8 @@ public:
     bool query_ready(uint32_t) const override;
     bool prepare_start(const Command &, uint32_t, Command &) override;
     void control_submitted() override { ++counter_; }
+    bool supports_preview() const override { return cyclic_mit_; }
+    uint8_t preview_counter() const override { return counter_; }
     bool start_query(uint32_t, bool) override { return false; }
     ObservationResult observe(const CanFrame &, uint32_t, uint32_t, bool, Feedback &, int32_t &, int32_t &) override
     { return ObservationResult::Invalid; }

@@ -34,6 +34,9 @@ typedef struct {
     unsigned count;
     dcu_can_tx_id_t first_id; /* Output: zero if this bus did not start. */
     uint32_t submit_us;       /* First request time when batch sampling is enabled. */
+    bool use_preview;         /* Caller matched the latched slot and all effective commands. */
+    bool reused_ram;          /* Output: the submitted batch used the prewritten elements. */
+    uint32_t sequence;
 } dcu_can_bus_batch_t;
 
 /* Hardware frame-end ticks are only comparable on the same controller. */
@@ -108,6 +111,8 @@ dcu_can_tx_id_t dcu_can_submit_batch(unsigned bus, const dcu_can_batch_item_t *i
                                      uint32_t cutoff_us);
 /* One entry per bus; zero count skips it. Start ready buses before any successor can launch. */
 void dcu_can_submit_batches(dcu_can_bus_batch_t batches[DCU_CAN_BUS_COUNT], uint32_t cutoff_us);
+/* Worker only. Writes dedicated message RAM, never requests TX or reserves an ID. */
+void dcu_can_preload_batch(unsigned bus, const dcu_can_batch_item_t *items, unsigned count, uint32_t sequence);
 void dcu_can_gap_elapsed_isr(void);
 /* Consume one terminal event. CANCELLED means revoked, not that the frame
  * could not have appeared on the bus during a cancellation race. */

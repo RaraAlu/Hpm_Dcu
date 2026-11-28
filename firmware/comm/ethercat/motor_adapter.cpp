@@ -107,26 +107,39 @@ bool motor_control_preview_supported(void)
 
 void motor_control_preview(const void *data)
 {
+    input.prepared = false;
+    if (input.pending) return;
     const auto board = pdo::board(data);
     application::reset_preview(board.CycleSeq);
-    if ((board.BoardControl & 3U) != 1U) return;
-    uint32_t slots = board.AxisEnableMask & layout::active().command_axes;
-    while (slots) {
-        const unsigned slot = __builtin_ctz(slots);
-        slots &= slots - 1;
-        application::preview_control(adapter::device_for_slot(slot), axis_codec::command(pdo::axis(data, slot)));
-    }
-}
-
-void motor_control_output(const void *data)
-{
+    if ((board.BoardControl & 3U) != 1U || !board.AxisEnableMask) return;
     input.mode = application::mode();
-    const size_t bytes = motor_control_event_pdo() ? motor_control_event_bytes() :
-        layout::active().bytes(static_cast<unsigned>(input.mode), false);
+    const size_t bytes = layout::active().bytes(static_cast<unsigned>(input.mode), false);
     std::memcpy(input.wire, data, bytes);
     pdo::decode_cycle(input.wire, input.mode, input.command);
+    for (auto mask = input.command.board.enabled_devices & input.command.active_devices; mask; mask &= mask - 1U) {
+        const unsigned device = __builtin_ctz(mask);
+        application::preview_control(device, input.command.devices[device]);
+    }
+    application::preload_preview();
+    input.prepared = true;
+}
+
+void motor_control_latched_output(const void *data, bool same_slot)
+{
+    const auto mode = application::mode();
+    const size_t bytes = motor_control_event_pdo() ? motor_control_event_bytes() :
+        layout::active().bytes(static_cast<unsigned>(mode), false);
+    if (!same_slot || !input.prepared || input.mode != mode || std::memcmp(input.wire, data, bytes)) {
+        application::reset_preview(0U);
+        input.mode = mode;
+        std::memcpy(input.wire, data, bytes);
+        pdo::decode_cycle(input.wire, input.mode, input.command);
+    }
+    input.prepared = false;
     input.pending = true;
 }
+
+void motor_control_output(const void *data) { motor_control_latched_output(data, false); }
 
 DCU_FAST_CODE bool motor_control_process(void)
 {

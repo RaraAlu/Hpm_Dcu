@@ -163,11 +163,18 @@ bool MotorInstance::accept(const Command &intent, bool permit, uint32_t now, Can
         return false;
     }
     if (!driver_ || !driver_->capabilities().control_modes) return false;
+    const auto pack = [&](const Command &selected) {
+        used_preview = preview && preview->counter == driver_->preview_counter() &&
+                       same_command(preview->command, selected);
+        if (!used_preview) return preview_control(selected, *cyclic);
+        *cyclic = preview->frame;
+        return true;
+    };
     // Exact zero on a zero-bounded production PDO never enters a position hold.
     // Acquiring a motor sample is not necessary to encode or transmit it.
     if (cyclic && is_zero_pdo(intent)) {
         if (control_tx_id_ || !local_limits_ok() || !within_limits(intent, route_) ||
-            !preview_control(intent, *cyclic)) return false;
+            !pack(intent)) return false;
         x->command = x->startup_command = intent;
         x->active_ms = now;
         x->phase = MotorPhase::StartupQueued;
@@ -188,10 +195,6 @@ bool MotorInstance::accept(const Command &intent, bool permit, uint32_t now, Can
         x->command = {};
         return true;
     }
-    const auto pack = [&](const Command &selected) {
-        used_preview = preview && same_command(preview->command, selected);
-        return used_preview || preview_control(selected, *cyclic);
-    };
     CanFrame scratch;
     const bool running_cycle = cyclic && x->phase == MotorPhase::Running;
     if (!configured() || !within_limits(intent, route_) ||
@@ -225,7 +228,6 @@ bool MotorInstance::accept(const Command &intent, bool permit, uint32_t now, Can
         stop(2);
         return false;
     }
-    if (cyclic && used_preview) *cyclic = preview->frame;
     return true;
 }
 void MotorInstance::check_timeouts(uint32_t now, uint16_t feedback_timeout_ms)

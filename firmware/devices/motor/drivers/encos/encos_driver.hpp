@@ -18,6 +18,7 @@ public:
     bool configure_impedance(const Routing &route, const encos_config::Model &model) noexcept;
     const Capabilities &capabilities() const noexcept override { return capabilities_; }
     Result encode(const Command &, CanFrame &) const noexcept override;
+    bool supports_preview() const override { return true; }
     Result decode(const CanFrame &, Feedback &) const noexcept override;
     void bind_session(unsigned device, unsigned bus, uint8_t format, uint16_t power_period_ms) noexcept;
     bool query_ready(uint32_t now_ms) const override;
