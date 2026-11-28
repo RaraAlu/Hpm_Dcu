@@ -11,7 +11,7 @@ struct MotorSlot {
     mc_axis_tx_t *feedback;
     mc_diag_t *diagnostics;
     uint8_t *tx;
-    uint16_t rx_offset;
+    uint16_t rx_offset, tx_offset;
     uint8_t slot, device;
 };
 

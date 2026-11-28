@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SDK = ROOT / "third_party/hpm_sdk"
 GCC = ROOT / ".tools/hpm-gcc-13.2.0/bin"
 OPENOCD = ROOT / "scripts/openocd.sh"
-PRESETS = ("hpm-debug", "hpm-release", "hpm-release-irq-profile")
+PRESETS = ("hpm-debug", "hpm-release", "hpm-release-irq-profile", "hpm-preop-ack1")
 CONFIRMATION = "RESET_TARGET"
 
 

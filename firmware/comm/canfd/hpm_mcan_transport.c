@@ -2,6 +2,7 @@
 #include "irq_cycle_profile.h"
 #include "can_transport.h"
 #include "cfg/can_bus_config.h"
+#include "cfg/cycle_timer_map.h"
 #include "detail/can_gateway_state.h"
 #include "realtime_port.h"
 #include "cycle_config.h"
@@ -79,6 +80,11 @@ static atomic_uint s_bus_off[DCU_CAN_BUS_COUNT];
 #if defined(CONFIG_CAN_BATCH_SAMPLE)
 /* Same-priority CAN IRQ handlers on this core do not nest each other. */
 static volatile uint32_t can_irq_total_us;
+_Static_assert(DCU_MACHINE_TIMER_HZ % 1000000U == 0, "integral machine ticks per microsecond");
+static inline uint32_t irq_elapsed_us(uint32_t begin_ticks)
+{
+    return (dcu_time_ticks() - begin_ticks) / (DCU_MACHINE_TIMER_HZ / 1000000U);
+}
 #endif
 static volatile uint32_t s_rx_lost[DCU_CAN_BUS_COUNT];
 static uint32_t s_tx_progress[DCU_CAN_BUS_COUNT];
@@ -107,7 +113,8 @@ static struct {
 static volatile canfd_first_fault_t s_first_fault[DCU_CAN_BUS_COUNT];
 static const uint32_t s_protocol_errors =
     MCAN_INT_PROTOCOL_ERR_IN_ARB_PHASE | MCAN_INT_PROTOCOL_ERR_IN_DATA_PHASE;
-static volatile uint8_t s_led_ticks[DCU_CAN_BUS_COUNT][CANFD_LED_KIND_COUNT];
+static atomic_uint s_led_pending;
+static uint8_t s_led_ticks[DCU_CAN_BUS_COUNT][CANFD_LED_KIND_COUNT];
 static uint16_t s_heartbeat_ticks;
 static dcu_can_channel_config_t s_channels[DCU_CAN_BUS_COUNT];
 static uint32_t s_active_mask;
@@ -117,20 +124,21 @@ const dcu_can_channel_config_t *dcu_can_channel_config(unsigned bus)
     return bus < DCU_CAN_BUS_COUNT && (s_active_mask & (1U << bus)) ? &s_channels[bus] : NULL;
 }
 
-static void led_pulse(uint32_t bus, uint32_t kind)
+static inline void led_pulse(uint32_t bus, uint32_t kind)
 {
-    const canfd_led_t *led = &s_led[bus][kind];
-
-    gpio_write_pin(led->ctrl, led->index, led->pin, led->on_level);
-    s_led_ticks[bus][kind] = CANFD_LED_PULSE_TICKS;
+    atomic_fetch_or_explicit(&s_led_pending, 1U << (bus * CANFD_LED_KIND_COUNT + kind), memory_order_relaxed);
 }
 
 void dcu_mcan_led_tick(void)
 {
+    const unsigned pending = atomic_exchange_explicit(&s_led_pending, 0, memory_order_relaxed);
     for (uint32_t bus = 0; bus < DCU_CAN_BUS_COUNT; bus++) {
         for (uint32_t kind = 0; kind < CANFD_LED_KIND_COUNT; kind++) {
-            if (s_led_ticks[bus][kind] != 0U && --s_led_ticks[bus][kind] == 0U) {
-                const canfd_led_t *led = &s_led[bus][kind];
+            const canfd_led_t *led = &s_led[bus][kind];
+            if (pending & (1U << (bus * CANFD_LED_KIND_COUNT + kind))) {
+                if (!s_led_ticks[bus][kind]) gpio_write_pin(led->ctrl, led->index, led->pin, led->on_level);
+                s_led_ticks[bus][kind] = CANFD_LED_PULSE_TICKS;
+            } else if (s_led_ticks[bus][kind] && --s_led_ticks[bus][kind] == 0U) {
                 gpio_write_pin(led->ctrl, led->index, led->pin, led->off_level);
             }
         }
@@ -244,7 +252,7 @@ DCU_FAST_CODE bool dcu_can_is_bus_off_fast(unsigned bus)
     return bus < DCU_CAN_BUS_COUNT && atomic_load_explicit(&s_bus_off[bus], memory_order_relaxed) != 0;
 }
 
-uint16_t dcu_can_bus_state(uint32_t bus)
+DCU_FAST_CODE uint16_t dcu_can_bus_state(uint32_t bus)
 {
     if (!dcu_can_channel_config(bus)) return DCU_CAN_BUS_DISABLED;
     const uint32_t psr = read_bus_psr(bus);
@@ -263,18 +271,18 @@ DCU_FAST_CODE bool dcu_can_cyclic_controller_running(unsigned bus)
            !(s_mcan[bus]->IR & MCAN_INT_BUS_OFF_STATUS) && !(s_mcan[bus]->CCCR & MCAN_CCCR_INIT_MASK);
 }
 
-static DCU_FAST_CODE dcu_can_eof_t read_eof(unsigned bus, bool captured, unsigned slot)
+static inline bool capture_eof_tick(MCAN_Type *base, bool captured, unsigned slot, uint32_t *tick)
 {
-    MCAN_Type *base = s_mcan[bus];
-    if (!captured || !mcan_is_tsu_timestamp_available(base, slot))
-        return (dcu_can_eof_t){0};
-    dcu_can_eof_t eof = {.tick = mcan_read_32bit_tsu_timestamp(base, slot), .valid = true};
-    const uint32_t current = base->ATB;
-    const uint32_t now_us = dcu_time_now_us();
-    const uint32_t hz = s_tsu_hz[bus], age = current - eof.tick;
-    eof.us = now_us - (hz % 1000000U == 0 ? age / (hz / 1000000U) :
-                       (uint32_t)((uint64_t)age * 1000000U / hz));
-    return eof;
+    if (!captured || !mcan_is_tsu_timestamp_available(base, slot)) return false;
+    *tick = mcan_read_32bit_tsu_timestamp(base, slot);
+    return true;
+}
+
+static DCU_FAST_CODE uint32_t eof_us(unsigned bus, uint32_t tick, uint32_t atb, uint32_t reference_us)
+{
+    const uint32_t hz = s_tsu_hz[bus], age = atb - tick;
+    return reference_us - (hz % 1000000U == 0 ? age / (hz / 1000000U) :
+                           (uint32_t)((uint64_t)age * 1000000U / hz));
 }
 
 /* Bytes beyond DLC remain zero when a shorter frame reuses this SPSC slot.
@@ -304,10 +312,10 @@ static DCU_FAST_CODE void copy_rx_payload(dcu_can_frame_t *frame, const volatile
 static DCU_FAST_CODE void receive_isr(uint32_t bus)
 {
 #if defined(CONFIG_CAN_BATCH_SAMPLE)
-    const uint32_t irq_us = dcu_time_now_us();
+    const uint32_t irq_ticks = dcu_time_ticks();
 #endif
-    const dcu_can_channel_config_t *channel = dcu_can_channel_config(bus);
-    if (!channel) return;
+    if (!(s_active_mask & (1U << bus))) return;
+    const dcu_can_channel_config_t *channel = &s_channels[bus];
     MCAN_Type *base=s_mcan[bus]; uint32_t flags=mcan_get_interrupt_flags(base);
     if ((flags & MCAN_INT_BUS_OFF_STATUS) || ((flags & s_protocol_errors) && !s_first_fault[bus].valid)) {
         const UBaseType_t saved = portSET_INTERRUPT_MASK_FROM_ISR();
@@ -336,7 +344,7 @@ static DCU_FAST_CODE void receive_isr(uint32_t bus)
         const mcan_rx_message_t *f = &rx.header;
         dcu_can_eof_t eof = {0};
         if (channel->timestamp_eof)
-            eof = read_eof(bus, f->rx_timestamp_captured, f->rx_timestamp_pointer);
+            eof.valid = capture_eof_tick(base, f->rx_timestamp_captured, f->rx_timestamp_pointer, &eof.tick);
         led_pulse(bus,CANFD_LED_RX);
         rx_queue_t *q = &s_rx[bus];
         const unsigned write = atomic_load_explicit(&q->write, memory_order_relaxed);
@@ -358,13 +366,16 @@ static DCU_FAST_CODE void receive_isr(uint32_t bus)
         item->frame.flags = (f->use_ext_id ? DCU_CAN_FLAG_EXTENDED : 0) |
             (f->canfd_frame ? DCU_CAN_FLAG_FD : 0) | (f->bitrate_switch ? DCU_CAN_FLAG_BRS : 0);
         item->stamp = (dcu_can_rx_stamp_t){.observed_ms = dcu_time_now_ms(), .eof = eof};
+        /* Pair ATB with the existing enqueue clock; never date the EOF at dequeue. */
+        if (eof.valid) item->atb_at_enqueue = base->ATB;
         item->stamp.enqueued_us = dcu_time_now_us();
 #if defined(CONFIG_CAN_BATCH_SAMPLE)
-        item->stamp.irq_us = irq_us;
-        item->stamp.can_irq_us = can_irq_total_us + (item->stamp.enqueued_us - irq_us);
+        const uint32_t elapsed = irq_elapsed_us(irq_ticks);
+        item->stamp.irq_us = item->stamp.enqueued_us - elapsed;
+        item->stamp.can_irq_us = can_irq_total_us + elapsed;
 #endif
 #if defined(CONFIG_PDO_PHASE_TRACE)
-        item->observed_us = dcu_time_now_us();
+        item->observed_us = item->stamp.enqueued_us;
 #endif
         atomic_store_explicit(&q->write, next, memory_order_release);
     }
@@ -375,7 +386,7 @@ static DCU_FAST_CODE void receive_isr(uint32_t bus)
     if ((flags & MCAN_INT_RXFIFO0_NEW_MSG) && dcu_cycle_event_enabled())
         dcu_notify_ecat_can_from_isr();
 #if defined(CONFIG_CAN_BATCH_SAMPLE)
-    can_irq_total_us += dcu_time_now_us() - irq_us;
+    can_irq_total_us += irq_elapsed_us(irq_ticks);
 #endif
 }
 
@@ -480,6 +491,9 @@ hpm_stat_t dcu_mcan_init(const dcu_can_channel_config_t *channels, size_t count)
         }
 #endif
         mcan_get_default_config(s_mcan[bus], &config);
+#if defined(CONFIG_PREOP_ACK1_REPLAY)
+        config.mode = mcan_mode_listen_only;
+#endif
         config.baudrate = channel->nominal_bitrate_bps;
         config.baudrate_fd = channel->data_bitrate_bps;
         config.enable_canfd = channel->fd;
@@ -527,6 +541,9 @@ hpm_stat_t dcu_mcan_init(const dcu_can_channel_config_t *channels, size_t count)
                               | MCAN_EVENT_TRANSMIT
                               | MCAN_EVENT_ERROR;
         status = mcan_init(s_mcan[bus], &config, clock_hz);
+#if defined(CONFIG_PREOP_ACK1_REPLAY)
+        if (!(s_mcan[bus]->CCCR & MCAN_CCCR_MON_MASK)) return status_fail;
+#endif
         if (status != status_success) {
             return status;
         }
@@ -607,6 +624,8 @@ DCU_FAST_CODE bool dcu_can_receive(unsigned bus, dcu_can_frame_t *f, dcu_can_rx_
     }
     *f = item->frame;
     *stamp = item->stamp;
+    if (stamp->eof.valid)
+        stamp->eof.us = eof_us(bus, stamp->eof.tick, item->atb_at_enqueue, stamp->enqueued_us);
     atomic_store_explicit(&q->read, (read + 1U) % ARRAY_SIZE(q->item), memory_order_release);
 #if defined(CONFIG_CAN_BATCH_SAMPLE)
     stamp->dequeue_us = begin_us;
@@ -649,7 +668,7 @@ static void cancel_tail(unsigned bus)
 }
 
 /* The worker requests the head; only EOF/timer IRQs may request its successors. */
-static DCU_FAST_CODE bool launch_paced(unsigned bus)
+static DCU_FAST_CODE bool launch_paced(unsigned bus, uint32_t *previous_upper_us)
 {
     paced_tx_t *b = &s_chain[bus];
     MCAN_Type *base = s_mcan[bus];
@@ -660,16 +679,21 @@ static DCU_FAST_CODE bool launch_paced(unsigned bus)
         return false;
     }
     tx_slot_t *slot = &s_tx[bus][i];
-    const bool ok = !slot->revoked && !dcu_tx_inhibited() && !(base->CCCR & MCAN_CCCR_INIT_MASK) &&
-        dcu_cyclic_tx_window_current(b->cutoff_us) && (int32_t)(b->cutoff_us - dcu_time_now_us()) > 0;
+    bool ok = !slot->revoked && !dcu_tx_inhibited() && !(base->CCCR & MCAN_CCCR_INIT_MASK) &&
+        dcu_cyclic_tx_window_current(b->cutoff_us);
+    if (ok) {
+        const uint32_t now = dcu_time_now_us();
+        if (previous_upper_us) *previous_upper_us = now;
+        ok = (int32_t)(b->cutoff_us - now) > 0;
+    }
     if (ok) {
         __atomic_store_n(&slot->launched, true, __ATOMIC_RELAXED);
         ++b->next;
-        const uint32_t before = base->ATB;
+        const uint32_t before = i ? base->ATB : 0;
         fenceiorw();
         mcan_send_add_request(base, i);
         fenceiorw();
-        const uint32_t after = base->ATB;
+        const uint32_t after = i ? base->ATB : 0;
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
         if (!i) dcu_profile_dispatch_mark(DISPATCH_REQUEST_BASE + bus);
 #endif
@@ -702,7 +726,7 @@ static DCU_FAST_CODE void service_gap(unsigned bus)
         return;
     }
     b->armed = false;
-    (void)launch_paced(bus);
+    (void)launch_paced(bus, NULL);
 }
 
 DCU_FAST_CODE void dcu_can_gap_elapsed_isr(void)
@@ -720,20 +744,24 @@ static DCU_FAST_CODE void collect_tx_eofs(unsigned bus, MCAN_Type *base)
         mcan_tx_event_fifo_elem_t event;
         event.words[0] = element[0];
         event.words[1] = element[1];
+        uint32_t tick = 0;
+        const bool captured = capture_eof_tick(base, event.tx_timestamp_captured, event.tx_timestamp_pointer, &tick);
         fenceiorw();
         base->TXEFA = MCAN_TXEFA_EFAI_SET(index);
-        const dcu_can_eof_t eof = read_eof(bus, event.tx_timestamp_captured, event.tx_timestamp_pointer);
         // ET=2 can report transmission despite cancellation; slot retirement also checks revocation.
-        if (!eof.valid || (event.event_type != 1 && event.event_type != 2)) continue;
+        if (!captured || (event.event_type != 1 && event.event_type != 2)) continue;
         for (unsigned i = 0; i < CANFD_TX_SLOTS; ++i) {
             tx_slot_t *slot = &s_tx[bus][i];
             if (slot->launched && (uint8_t)slot->id == event.message_marker) {
-                slot->eof = eof;
+                slot->eof.tick = tick;
+                slot->eof.atb = base->ATB;
+                slot->eof.reference_us = dcu_time_now_us();
+                slot->eof.valid = true;
                 paced_tx_t *b = &s_chain[bus];
                 if (slot->feedback && b->next == i + 1U && b->next < b->count) {
                     if (slot->revoked || event.event_type != 1) cancel_tail(bus);
                     else {
-                        b->eof_tick = eof.tick;
+                        b->eof_tick = tick;
                         b->armed = true;
                         service_gap(bus);
                     }
@@ -776,7 +804,10 @@ DCU_FAST_CODE bool dcu_can_take_tx_event(unsigned bus, dcu_can_tx_event_t *event
         }
         *event = (dcu_can_tx_event_t){.id = slot->id, .status = sent ? DCU_CAN_TX_COMPLETED : DCU_CAN_TX_CANCELLED,
                                      .batch_owner_plus_one = slot->feedback ? slot->in_flight_device + 1U : 0U};
-        if (sent) event->eof = slot->eof;
+        if (sent && slot->eof.valid) {
+            event->eof = (dcu_can_eof_t){.valid = true, .tick = slot->eof.tick,
+                .us = eof_us(bus, slot->eof.tick, slot->eof.atb, slot->eof.reference_us)};
+        }
         // Raw slots may retire out of order; observing the drain bounds all of them.
         if (slot->launched) s_tx_retirement[bus] = (tx_retirement_t){
             .eof = slot->in_flight_device != DCU_CAN_DEVICE_RAW ? event->eof : (dcu_can_eof_t){0},
@@ -884,6 +915,9 @@ static mcan_tx_frame_t format_tx(const dcu_can_frame_t *f, bool timestamp, uint8
 
 DCU_FAST_CODE dcu_can_tx_id_t dcu_can_submit(unsigned bus, unsigned device, const dcu_can_frame_t *f)
 {
+#if defined(CONFIG_PREOP_ACK1_REPLAY)
+    return 0;
+#endif
     const dcu_can_channel_config_t *channel = dcu_can_channel_config(bus);
     if (!channel || !f || (!channel->fd && (f->flags & DCU_CAN_FLAG_FD)) || s_chain[bus].count ||
         dcu_tx_inhibited() || s_tx_serial[bus] == UINT64_MAX || !dcu_can_frame_valid(f) ||
@@ -1016,6 +1050,9 @@ static DCU_FAST_CODE void fill_paced_tail(unsigned bus, const dcu_can_bus_batch_
 
 DCU_FAST_CODE void dcu_can_submit_batches(dcu_can_bus_batch_t batches[DCU_CAN_BUS_COUNT], uint32_t cutoff_us)
 {
+#if defined(CONFIG_PREOP_ACK1_REPLAY)
+    return;
+#endif
     unsigned staged = 0;
     for (unsigned bus = 0; bus < DCU_CAN_BUS_COUNT; ++bus) {
         dcu_can_bus_batch_t *b = &batches[bus];
@@ -1026,17 +1063,19 @@ DCU_FAST_CODE void dcu_can_submit_batches(dcu_can_bus_batch_t batches[DCU_CAN_BU
             staged |= 1U << bus;
     }
     if (!staged) return;
+    dcu_profile_path(PATH_STAGED);
     unsigned tails = 0;
+    uint32_t *previous_upper_us = NULL;
 
     /* Only first requests share this short IRQ window. Each bus paces its own tail. */
     taskENTER_CRITICAL();
     for (; staged; staged &= staged - 1U) {
         const unsigned bus = __builtin_ctz(staged);
         dcu_can_bus_batch_t *b = &batches[bus];
-        if (launch_paced(bus)) {
+        if (launch_paced(bus, previous_upper_us)) {
 #if defined(CONFIG_CAN_BATCH_SAMPLE)
-            /* Upper bound: TXBAR has been written and the I/O fence completed. */
-            b->submit_us = dcu_time_now_us();
+            /* The next head's mandatory deadline read is after this fenced TXBAR. */
+            previous_upper_us = &b->submit_us;
 #endif
             b->first_id = s_tx_serial[bus] + 1U;
             s_tx_serial[bus] += b->count;
@@ -1047,6 +1086,7 @@ DCU_FAST_CODE void dcu_can_submit_batches(dcu_can_bus_batch_t batches[DCU_CAN_BU
             s_chain[bus] = (paced_tx_t){0};
         }
     }
+    if (previous_upper_us) *previous_upper_us = dcu_time_now_us();
     taskEXIT_CRITICAL();
     if (tails) {
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)

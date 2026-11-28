@@ -1,4 +1,6 @@
 #include "motor_instance.hpp"
+#include "irq_cycle_profile.h"
+#include "cycle_config.h"
 #include "motor_driver_binding.hpp"
 #include "motor_limits.hpp"
 #include <climits>
@@ -7,10 +9,9 @@ namespace dcu::motor {
 using detail::MotorPhase;
 
 namespace {
-bool feedback_limits_ok(const MotorFeedback &feedback, uint32_t current_limit_dA)
+bool feedback_fault_free(const MotorFeedback &feedback)
 {
-    return within_magnitude(feedback.sample.current_cA, int64_t{current_limit_dA} * 10) &&
-        !feedback.sample.motor_fault && !feedback.bridge_fault;
+    return !feedback.sample.motor_fault && !feedback.bridge_fault;
 }
 
 bool same_command(const Command &a, const Command &b)
@@ -147,14 +148,14 @@ bool MotorInstance::is_zero_pdo(const Command &cmd) const
 
 bool MotorInstance::local_limits_ok() const
 {
-    return feedback_limits_ok(state_.feedback, route_.current_limit_dA) &&
+    return feedback_fault_free(state_.feedback) &&
         dcu_can_bus_state(bus_) != DCU_CAN_BUS_OFF;
 }
 bool MotorInstance::query_ready(uint32_t now) const
 {
     return driver_ && driver_->query_ready(now) && local_limits_ok();
 }
-bool MotorInstance::accept(const Command &intent, bool permit, uint32_t now, CanFrame *cyclic,
+DCU_FAST_CODE bool MotorInstance::accept(const Command &intent, bool permit, uint32_t now, CanFrame *cyclic,
                            const ControlPreview *preview, bool &used_preview)
 {
     const auto *command = &intent;
@@ -181,25 +182,24 @@ bool MotorInstance::accept(const Command &intent, bool permit, uint32_t now, Can
     }
     if (!control_modes_) return false;
     const auto pack = [&](const Command &selected) {
-        used_preview = preview && preview->counter == driver_->preview_counter() &&
+        used_preview = preview && preview->destination == cyclic && preview->counter == driver_->preview_counter() &&
                        same_command(preview->command, selected);
-        if (!used_preview) return preview_control(selected, *cyclic);
-        *cyclic = preview->frame;
-        return true;
+        return used_preview || preview_control(selected, *cyclic);
     };
     // Exact zero on a zero-bounded production PDO never enters a position hold.
     // Acquiring a motor sample is not necessary to encode or transmit it.
     if (cyclic && is_zero_pdo(intent)) {
-        if (control_tx_id_ || !feedback_limits_ok(*s, route_.current_limit_dA) ||
+        if (control_tx_id_ || !feedback_fault_free(*s) ||
             !dcu_can_cyclic_controller_running(bus_) || (!zero_frame_valid_ && !within_limits(intent, route_)))
             return false;
         // Both exact-zero classifications cover every command field. Rebinding
         // rebuilds the limits/template; the wire counter is always checked live.
         const auto counter = driver_->preview_counter();
-        used_preview = preview && preview->exact_zero_pdo && preview->counter == counter;
-        if (used_preview) *cyclic = preview->frame;
-        else if (zero_frame_valid_ && zero_frame_counter_ == counter) *cyclic = zero_frame_;
-        else if (driver_->encode(intent, *cyclic) != Result::Ok) return false;
+        used_preview = preview && preview->destination == cyclic && preview->exact_zero_pdo && preview->counter == counter;
+        if (!used_preview) {
+            if (zero_frame_valid_ && zero_frame_counter_ == counter) *cyclic = zero_frame_;
+            else if (driver_->encode(intent, *cyclic) != Result::Ok) return false;
+        }
         x->command = x->startup_command = intent;
         x->active_ms = now;
         x->phase = MotorPhase::StartupQueued;
@@ -325,7 +325,13 @@ bool MotorInstance::consume_feedback(const CanFrame &frame, uint32_t stamp, uint
     auto &x = state_;
     Feedback sample{};
     constexpr uint32_t required = Position | Velocity | Current;
-    if (control_sent() && driver_->decode(frame, sample) == Result::Ok &&
+    bool decoded = false;
+    if (control_sent()) {
+        dcu_profile_feedback_mark(DRIVER_BEGIN);
+        decoded = driver_->decode(frame, sample) == Result::Ok;
+        dcu_profile_feedback_mark(DRIVER_END);
+    }
+    if (decoded &&
         (sample.valid_fields & required) == required) {
         x.feedback.sample = sample;
         driver_->observe_cyclic(stamp, x.phase != MotorPhase::Running);
@@ -333,7 +339,6 @@ bool MotorInstance::consume_feedback(const CanFrame &frame, uint32_t stamp, uint
         x.feedback_ms = stamp;
         x.new_feedback = true;
         ++x.cyclic_feedback_count;
-        if (!within_magnitude(sample.current_cA, int64_t{route_.current_limit_dA} * 10)) stop(2);
     } else {
         const auto result = driver_->observe(frame, stamp, now, active(), x.feedback.sample,
                                              history_.queried_position, history_.queried_velocity);
@@ -377,7 +382,7 @@ MotorPublication MotorInstance::read_feedback(uint32_t now, uint16_t feedback_ti
         stale = (query.valid_fields & (Position | Velocity | Current)) != (Position | Velocity | Current);
     }
     const bool feedback_ready = running ? (!stale && !feedback.bridge_fault && !feedback.sample.motor_fault) :
-        (driver_ && driver_->query_ready(now) && feedback_limits_ok(state_.feedback, route_.current_limit_dA));
+        (driver_ && driver_->query_ready(now) && feedback_fault_free(state_.feedback));
     const bool ready = feedback_ready && !dcu_can_is_bus_off_fast(bus_);
     feedback.status_word = (feedback.status_word & 0x320) | (configured() ? 1 : 0) |
         (online ? 2 : 0) | (ready ? 4 : 0) | (running ? 8 : 0) | (x.new_feedback ? 16 : 0) |

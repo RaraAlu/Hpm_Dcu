@@ -618,22 +618,99 @@ DCU_FAST_CODE void hw_esc_write_pdo(volatile uint32_t *dest, const void *src, ui
     dcu_esc_pdo_copy(dest, src, size);
 }
 
-DCU_FAST_CODE bool hw_esc_publish_pdo_before(uint16_t address, const void *src, uint16_t size, uint32_t deadline_us)
+/* Worker-owned coverage of this SM3 transaction, not a cache across buffer rotations. */
+static struct {
+    uint32_t epoch, covered[(MAX_PD_INPUT_SIZE + 127U) / 128U];
+    uint16_t address, size;
+    bool open;
+} sm3;
+
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+static volatile struct {
+    uint32_t epoch, size, parts, early_bytes, committed;
+    uint8_t expected[MAX_PD_INPUT_SIZE];
+} sm3_sample __attribute__((section(".noncacheable.bss")));
+
+void hw_esc_record_sm3(uint32_t epoch, const void *image, uint16_t size)
 {
-    if (!src || size < sizeof(uint32_t) || ((address | size) & 3U) ||
+    if (sm3_sample.epoch != epoch || sm3_sample.size != size || sm3_sample.committed) return;
+    memcpy((void *)sm3_sample.expected, image, size);
+    sm3_sample.committed = 1;
+}
+#endif
+
+void hw_esc_reset_sm3(void) { sm3.open = false; }
+
+DCU_FAST_CODE bool hw_esc_stage_sm3(uint32_t epoch, uint16_t address, uint16_t size,
+                                    uint16_t offset, const void *src, uint16_t bytes)
+{
+    if (!src || !offset || !bytes || size < 8 || size > MAX_PD_INPUT_SIZE ||
+        ((address | size | offset | bytes) & 3U) || (uint32_t)offset + bytes > size ||
+        (uint32_t)address + size > 0x10000U) return false;
+    volatile uint32_t *dest = &((volatile uint32_t *)pEsc)[address / 4U];
+    if (!sm3.open || sm3.epoch != epoch) {
+        memset(sm3.covered, 0, sizeof(sm3.covered));
+        sm3.epoch = epoch;
+        sm3.address = address;
+        sm3.size = size;
+        /* Open the PDI buffer at its start. The final header overwrites this word. */
+        dest[0] = 0;
+        sm3.open = true;
+    }
+    if (address != sm3.address || size != sm3.size) return false;
+    if ((uint32_t)offset + bytes == size) bytes -= 4U; /* Never hand off a partial image. */
+    dcu_esc_pdo_copy(dest + offset / 4U, src, bytes);
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    if (!sm3_sample.epoch) { sm3_sample.epoch = epoch; sm3_sample.size = size; }
+    if (sm3_sample.epoch == epoch) { ++sm3_sample.parts; sm3_sample.early_bytes += bytes; }
+#endif
+    /* Mark a whole contiguous fragment, not one read/modify/write per PDI word. */
+    const unsigned end = (offset + bytes) / 4U;
+    for (unsigned i = offset / 4U; i < end;) {
+        const unsigned base = i & ~31U;
+        const unsigned stop = end < base + 32U ? end : base + 32U;
+        sm3.covered[i / 32U] |= (UINT32_MAX << (i - base)) & (UINT32_MAX >> (base + 32U - stop));
+        i = stop;
+    }
+    return true;
+}
+
+DCU_FAST_CODE bool hw_esc_publish_pdo_before(uint32_t epoch, uint16_t address, const void *src,
+                                             uint16_t size, uint32_t deadline_us)
+{
+    if (!src || size < sizeof(uint32_t) || size > MAX_PD_INPUT_SIZE || ((address | size) & 3U) ||
         (int32_t)(deadline_us - dcu_time_now_us()) <= 0) return false;
 
     volatile uint32_t *const dest = &((volatile uint32_t *)pEsc)[address >> 2];
     const uint16_t prefix = size - sizeof(uint32_t);
     uint32_t last;
     memcpy(&last, (const uint8_t *)src + prefix, sizeof(last));
-    dcu_esc_pdo_copy(dest, src, prefix);
+    if (b3BufferMode) {
+        if (!sm3.open || sm3.epoch != epoch || sm3.address != address || sm3.size != size) return false;
+        /* Write the complement, including the final board/channel/sideband values.
+         * Every non-terminal word is now covered, independent of motor arrival order. */
+        unsigned limit = prefix / 4U;
+        for (unsigned i = 0; i < limit;) {
+            if (sm3.covered[i / 32U] == UINT32_MAX) {
+                i = (i / 32U + 1U) * 32U;
+            } else if (sm3.covered[i / 32U] & (1U << (i % 32U))) {
+                ++i;
+            } else {
+                const unsigned first = i++;
+                while (i < limit && !(sm3.covered[i / 32U] & (1U << (i % 32U)))) ++i;
+                dcu_esc_pdo_copy(dest + first, (const uint8_t *)src + 4U * first, 4U * (i - first));
+            }
+        }
+    } else {
+        dcu_esc_pdo_copy(dest, src, prefix);
+    }
 
     /* In the buffered SM, the last PDI word hands the image to EtherCAT. */
     const uint32_t irq = disable_global_irq(CSR_MSTATUS_MIE_MASK);
-    const bool timely = (int32_t)(deadline_us - dcu_time_now_us()) > 1;
+    const bool timely = dcu_cyclic_tx_window_current(deadline_us) && (int32_t)(deadline_us - dcu_time_now_us()) > 1;
     if (timely) dest[prefix >> 2] = last;
     restore_global_irq(irq & CSR_MSTATUS_MIE_MASK);
+    sm3.open = false;
     return timely;
 }
 

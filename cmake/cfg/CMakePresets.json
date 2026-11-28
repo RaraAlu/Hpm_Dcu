@@ -37,11 +37,17 @@
       "name": "hpm-release-irq-profile",
       "inherits": "hpm-release",
       "cacheVariables": {"CONFIG_IRQ_CYCLE_PROFILE": true}
+    },
+    {
+      "name": "hpm-preop-ack1",
+      "inherits": "hpm-release-irq-profile",
+      "cacheVariables": {"CONFIG_PREOP_ACK1_REPLAY": true}
     }
   ],
   "buildPresets": [
     {"name": "hpm-debug", "configurePreset": "hpm-debug", "jobs": 4},
     {"name": "hpm-release", "configurePreset": "hpm-release", "jobs": 4},
-    {"name": "hpm-release-irq-profile", "configurePreset": "hpm-release-irq-profile", "jobs": 4}
+    {"name": "hpm-release-irq-profile", "configurePreset": "hpm-release-irq-profile", "jobs": 4},
+    {"name": "hpm-preop-ack1", "configurePreset": "hpm-preop-ack1", "jobs": 4}
   ]
 }

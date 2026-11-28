@@ -32,12 +32,13 @@ void dcu_cycle_read_diagnostics(dcu_cycle_diagnostics_t *snapshot);
 
 void dcu_cycle_init(void);
 typedef enum {
-    DCU_CYCLE_WAIT_CAN_FEEDBACK,
+    DCU_CYCLE_SERVICE_AGAIN,
     DCU_CYCLE_ALLOW_SSC
 } dcu_cycle_work_t;
 dcu_cycle_work_t dcu_cycle_service_pdo_can(uint32_t start_us);
 void dcu_cycle_service_ethercat_al(void);
 bool dcu_cycle_event_enabled(void);
+bool dcu_cycle_stage_motor_input(uint16_t offset, const void *data, uint16_t bytes);
 void dcu_cycle_record_worker_duration(uint32_t start_us);
 /* SSC/worker task only, except for the explicit PDI/Sync/timer handoffs below. */
 uint16_t dcu_cycle_configure(void);

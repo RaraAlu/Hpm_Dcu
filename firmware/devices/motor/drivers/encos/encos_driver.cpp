@@ -89,7 +89,12 @@ Result EncosMotorDriver::decode(const CanFrame &frame, Feedback &feedback) const
         return Result::NotConfigured;
     if (frame.id != route_.can_id || (frame.flags != 0 && frame.flags != 24))
         return Result::InvalidFrame;
-    return encos::decode_feedback(frame, profile_, feedback) ? Result::Ok : Result::InvalidFrame;
+    if (!encos::decode_feedback(frame, profile_, feedback)) return Result::InvalidFrame;
+    if (!feedback.motor_fault) {
+        feedback.compact_value = encos_feedback8(frame.data);
+        feedback.compact_valid = true;
+    }
+    return Result::Ok;
 }
 
 }

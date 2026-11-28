@@ -9,8 +9,15 @@
 #include "ethercat_can_task.h"
 #include "runtime/detail/ethercat_can_task_state.h"
 #include "realtime_port.h"
+#include "irq_cycle_profile.h"
 
 static dcu_ethercat_can_task_state_t ecat_can;
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+void dcu_profile_switched_in(const void *task)
+{
+    dcu_profile_current(task == ecat_can.handle);
+}
+#endif
 _Static_assert(DCU_WORKER_TASK_PRIORITY < configMAX_PRIORITIES, "ecat-can priority exceeds the ready lists");
 
 int main(void)

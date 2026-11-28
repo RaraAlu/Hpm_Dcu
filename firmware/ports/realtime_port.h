@@ -33,6 +33,8 @@ bool dcu_cyclic_tx_window_current(uint32_t cutoff_us);
 /* Worker hint only: never use this to authorize a transmit request. */
 bool dcu_cycle_can_preload(uint32_t image_sequence);
 void dcu_notify_ecat_can_from_isr(void);
+/* Worker is actively draining a cyclic batch, not blocking on notifications. */
+void dcu_worker_draining_feedback(void);
 /* Caller serializes the one-shot with the CAN/gap IRQ threshold. */
 void dcu_can_arm_gap_at_us(uint32_t due_us);
 void dcu_tx_inhibit(void);

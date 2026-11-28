@@ -178,6 +178,8 @@ private:
     uint32_t timestamped_motors_{};
     struct {
         uint32_t mask{}, sequence{};
+        unsigned wire_cost[DCU_MOTOR_DEVICE_CAPACITY]{};
+        bool fd[DCU_MOTOR_DEVICE_CAPACITY]{};
 #if defined(CONFIG_CAN_BATCH_SAMPLE)
         dcu_batch_clock_t clock{};
         uint32_t encoded_us[DCU_MOTOR_DEVICE_CAPACITY]{};

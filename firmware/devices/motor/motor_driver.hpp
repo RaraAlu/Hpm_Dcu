@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include "can_frame.h"
+#include "compact_feedback.hpp"
 
 namespace dcu::motor {
 
@@ -53,6 +54,8 @@ struct Feedback {
     int16_t motor_temperature_deciC{};
     int16_t mos_temperature_deciC{};
     uint32_t motor_fault{};
+    Feedback8 compact_value{};
+    bool compact_valid{};
 };
 
 struct Routing {

@@ -65,7 +65,6 @@ DCU_FAST_CODE void GatewayApplication::prepare_header(Publication &snapshot, uin
     uint32_t rx_drops_total = 0;
     for (unsigned c = 0; c < DCU_DEVICE_CAN_BUS_COUNT; c++) {
         auto *ch = &snapshot.channels[c];
-        *ch = {};
         const uint32_t compatibility_drops = raw_.rx_drops(c) + state_.legacy_rx_drop[c];
         uint32_t drops = dcu_can_rx_drops(c) + compatibility_drops;
         rx_drops_total += drops;

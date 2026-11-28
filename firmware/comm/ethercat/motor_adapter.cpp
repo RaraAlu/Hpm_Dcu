@@ -24,6 +24,9 @@ const dcu_motor_device_profile_t *slot_profiles[ENCOS_AXIS_COUNT];
 const dcu_production_profile_t *bound_profile;
 uint8_t device_slots[DCU_MOTOR_DEVICE_CAPACITY];
 mc_axis_rx_t *command_mirrors[DCU_MOTOR_DEVICE_CAPACITY];
+#ifdef MC_COMPACT_MIT_PDO
+mc_motor_command8_t *compact_commands[DCU_MOTOR_DEVICE_CAPACITY];
+#endif
 unsigned device_count;
 uint32_t configured_slots;
 layout::Layout catalogue_wire, requested_wire;
@@ -41,6 +44,10 @@ bool bind_slots(const dcu_production_profile_t &profile)
         slots[i] = bus * ENCOS_MOTORS_PER_CHANNEL + counts[bus]++;
         command_mirrors[i] = object<mc_axis_rx_t>(0x7200 + slots[i]);
         if (!command_mirrors[i]) return false;
+#ifdef MC_COMPACT_MIT_PDO
+        compact_commands[i] = object<mc_motor_command8_t>(0x7800 + slots[i]);
+        if (!compact_commands[i] || !object<mc_motor_feedback8_t>(0x6800 + slots[i])) return false;
+#endif
     }
     bound_profile = &profile;
     device_count = profile.device_count;
@@ -141,7 +148,7 @@ bool motor_control_preview(uint32_t image_sequence)
     return true;
 }
 
-bool motor_control_latched_output(const void *data, bool same_image_sequence)
+DCU_FAST_CODE bool motor_control_latched_output(const void *data, bool same_image_sequence)
 {
     const auto mode = application::mode();
     const size_t bytes = motor_control_event_pdo() ? motor_control_event_bytes() :
@@ -198,8 +205,19 @@ DCU_FAST_CODE bool motor_control_process(uint32_t now_us)
     for (auto mask = result.mirrored_devices; mask; mask &= mask - 1U) {
         const unsigned device = __builtin_ctz(mask);
         const unsigned binding = device_slots[device];
-        if (layout::active().command_axes & (1U << binding))
+        if (layout::active().command_axes & (1U << binding)) {
+#ifdef MC_COMPACT_MIT_PDO
+            const auto offset = layout::input_offsets().motors[binding];
+            *compact_commands[device] = pdo::load<mc_motor_command8_t>(input.wire, offset);
+            const auto &cmd = input.command.devices[device];
+            auto &mirror = *command_mirrors[device];
+            mirror = {};
+            mirror.ControlWord = cmd.control_bits;
+            mirror.Mode = static_cast<uint8_t>(cmd.mode);
+#else
             *command_mirrors[device] = pdo::axis(input.wire, binding);
+#endif
+        }
     }
     if (input.mode == application::OperatingMode::MotorWithRaw && result.raw_mirrored)
         *object<pdo::layout::MappedSideband>(0x7300) = pdo::raw(input.wire);
@@ -331,6 +349,10 @@ void refresh_axis_feedback(unsigned axis)
     motor::MotorDiagnostics diagnostics{};
     if (!application::read_device(device_for_slot(axis), feedback, diagnostics)) return;
     *axis_feedback(axis) = axis_codec::feedback(feedback);
+#ifdef MC_COMPACT_MIT_PDO
+    auto *compact = object<mc_motor_feedback8_t>(0x6800 + axis);
+    if (compact) std::memcpy(compact->Payload, feedback.sample.compact_value.data(), sizeof(compact->Payload));
+#endif
     axis_codec::diagnostics(diagnostics, *axis_diagnostics(axis));
 }
 

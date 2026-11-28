@@ -33,6 +33,9 @@ set(BOARD ${DCU_BOARD})
 set(BOARD_SEARCH_PATH "${CMAKE_CURRENT_SOURCE_DIR}/firmware/bsp")
 
 
+if(HPM_BUILD_TYPE STREQUAL "flash_xip")
+    set(CUSTOM_GCC_LINKER_FILE "${CMAKE_CURRENT_SOURCE_DIR}/firmware/bsp/dcu_hpm5e31/flash_xip.ld")
+endif()
 find_package(hpm-sdk REQUIRED HINTS $ENV{HPM_SDK_BASE})
 
 project(dcu LANGUAGES C CXX ASM)

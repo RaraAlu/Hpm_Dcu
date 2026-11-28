@@ -10,6 +10,7 @@
 typedef struct {
     dcu_can_frame_t frame;
     dcu_can_rx_stamp_t stamp;
+    uint32_t atb_at_enqueue;
 #if defined(CONFIG_PDO_PHASE_TRACE)
     uint32_t observed_us;
 #endif
@@ -25,7 +26,10 @@ typedef struct {
     unsigned in_flight_device;
     bool revoked, feedback, launched;
     uint32_t wire_id;
-    dcu_can_eof_t eof;
+    struct {
+        uint32_t tick, atb, reference_us;
+        bool valid;
+    } eof;
 } tx_slot_t;
 
 typedef struct {

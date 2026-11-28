@@ -12,7 +12,7 @@ struct MotorConfiguration;
 
 struct ControlPreview {
     Command command;
-    CanFrame frame;
+    const CanFrame *destination;
     uint8_t counter;
     bool exact_zero_pdo;
 };

@@ -11,7 +11,9 @@
 #include "motor_pdo_codec.hpp"
 #include <dcu_sideband.hpp>
 #include "motor_axis_codec.hpp"
+#include "compact_mit.hpp"
 #include "pdo_pipeline.h"
+#include "ethercat_cycle.h"
 #include "can_transport.h"
 #include "cycle_config.h"
 extern "C" {
@@ -58,6 +60,7 @@ void latch_layout(unsigned profile)
         for (unsigned i = 0; i < publication.slot_count; ++i) {
             auto &binding = publication.slots[i];
             const auto offset = tx.motors[binding.slot];
+            binding.tx_offset = offset;
             binding.tx = offset == pdo_layout::absent ? nullptr : publication.image + offset;
             binding.rx_offset = rx.motors[binding.slot];
         }
@@ -73,24 +76,31 @@ void latch_layout(unsigned profile)
         // Raw and motor mappings share the SSC image; restore the motor template on reentry.
         memset(publication.image + sizeof(mc_board_tx_t), 0,
                publication.wire.bytes(profile, true) - sizeof(mc_board_tx_t));
+#ifndef MC_COMPACT_MIT_PDO
         if (motor) {
             constexpr auto empty = empty_feedback();
             for (unsigned i = 0; i < publication.slot_count; ++i)
                 if (publication.slots[i].tx) motor_pdo::store(publication.slots[i].tx, 0, empty);
         }
+#endif
     }
     publication.layout = profile;
     publication.motor_layout = motor;
 }
 
-void publish_board_and_channels(uint32_t online, uint32_t faults)
+DCU_FAST_CODE void publish_board(uint32_t online, uint32_t faults, uint32_t fresh = 0)
 {
     const auto &snapshot = publication.snapshot;
     auto &board = *publication.board;
     board = {snapshot.sequence, snapshot.accepted_cycle_sequence, snapshot.board_status,
         snapshot.online_channels, snapshot.fault_channels, online, faults,
-        snapshot.rx_drops, snapshot.tx_drops, 0};
+        snapshot.rx_drops, snapshot.tx_drops, fresh};
     motor_pdo::store(publication.image, 0, board);
+}
+
+DCU_FAST_CODE void publish_channels(uint32_t online, uint32_t faults)
+{
+    const auto &snapshot = publication.snapshot;
     for (unsigned c = 0; c < ENCOS_CHANNEL_COUNT; ++c) {
         const auto &channel = snapshot.channels[c];
         const auto &slot = publication.channels[c];
@@ -112,7 +122,13 @@ DCU_FAST_CODE void write_feedback(const MotorSlot &binding, const Publication::D
     auto &mirror = *binding.feedback;
     mirror = dcu::ethercat::motor_axis_codec::feedback(sample.feedback);
     dcu::ethercat::motor_axis_codec::diagnostics(sample.diagnostics, *binding.diagnostics);
-    if (publication.motor_layout && binding.tx) motor_pdo::store(binding.tx, 0, mirror);
+    if (publication.motor_layout && binding.tx) {
+#ifdef MC_COMPACT_MIT_PDO
+        motor_pdo::store(binding.tx, 0, sample.feedback.sample.compact_value);
+#else
+        motor_pdo::store(binding.tx, 0, mirror);
+#endif
+    }
 }
 
 DCU_FAST_CODE bool stage_feedback(unsigned device, const Publication::Device &sample, bool online, bool fault)
@@ -122,7 +138,12 @@ DCU_FAST_CODE bool stage_feedback(unsigned device, const Publication::Device &sa
     if (!index) return false;
     const auto &binding = publication.slots[index - 1];
     if (!binding.tx) return false;
+#ifdef MC_COMPACT_MIT_PDO
+    const bool requested = (dcu::app::gateway_application::cyclic_feedback_required() & (1U << device)) != 0;
+    if (requested && (!online || fault || !dcu::motor::usable_compact_reply(sample.feedback))) return false;
+#endif
     write_feedback(binding, sample);
+    if (!dcu_cycle_stage_motor_input(binding.tx_offset, binding.tx, pdo_layout::motor_feedback_bytes)) return false;
     const auto bit = 1U << binding.slot;
     publication.online_bits = (publication.online_bits & ~bit) | (online ? bit : 0);
     publication.fault_bits = (publication.fault_bits & ~bit) | (fault ? bit : 0);
@@ -267,7 +288,7 @@ void select_publication(const layout::Layout &wire)
         const auto device = motor_adapter::device_for_slot(a);
         if (device >= DCU_MOTOR_DEVICE_CAPACITY) continue;
         publication.slots[publication.slot_count++] = {
-            feedback, diagnostics, nullptr, layout::absent,
+            feedback, diagnostics, nullptr, layout::absent, layout::absent,
             static_cast<uint8_t>(a), static_cast<uint8_t>(device)};
         publication.binding_for_device[device] = publication.slot_count;
     }
@@ -360,7 +381,14 @@ void decode_cycle(const void *image, app::gateway_application::OperatingMode mod
             if (b.AxisEnableMask & bit) command.board.enabled_devices |= 1U << slot.device;
             if (requested_slots & bit) command.active_devices |= 1U << slot.device;
             auto &cmd = command.devices[slot.device];
+#ifdef MC_COMPACT_MIT_PDO
+            if (!motor::unpack_zero_mit(load<motor::Feedback8>(image, slot.rx_offset),
+                                        dcu_production_profile()->devices[slot.device].protocol,
+                                        (b.AxisEnableMask & bit) != 0, cmd))
+                command.board.layout_valid = false;
+#else
             cmd = motor_axis_codec::command(load<mc_axis_rx_t>(image, slot.rx_offset));
+#endif
             const uint32_t device_bit = 1U << slot.device;
             if ((cmd.control_bits & (motor::Arm | motor::Stop)) != motor::Arm) continue;
             command.arm_requested |= device_bit;
@@ -597,7 +625,16 @@ DCU_FAST_CODE bool motor_control_prepare_cyclic_input(void)
     namespace gateway = dcu::app::gateway_application;
     if (!publication.motor_layout || publication.layout != static_cast<unsigned>(gateway::mode()) ||
         !gateway::finish_cyclic_publication(publication.snapshot)) return false;
-    publish_board_and_channels(publication.online_bits, publication.fault_bits);
+    dcu_profile_sm3_mark(SM3_GATEWAY_END);
+#ifdef MC_COMPACT_MIT_PDO
+    publish_board(publication.online_bits, publication.fault_bits,
+                  dcu::ethercat::motor_adapter::slots_for_devices(gateway::cyclic_feedback_required()));
+#else
+    publish_board(publication.online_bits, publication.fault_bits);
+#endif
+    dcu_profile_sm3_mark(SM3_BOARD_END);
+    publish_channels(publication.online_bits, publication.fault_bits);
+    dcu_profile_sm3_mark(SM3_CHANNELS_END);
     if (publication.layout == static_cast<unsigned>(gateway::OperatingMode::MotorWithRaw))
         publish_mixed(*publication.raw, gateway::raw_state() == gateway::RawState::Active);
     return true;
@@ -615,8 +652,10 @@ DCU_FAST_CODE void motor_control_prepare_input(void)
     dcu::app::gateway_application::prepare_publication(snapshot);
     const unsigned profile = static_cast<unsigned>(snapshot.mode);
     latch_layout(profile);
-    publish_board_and_channels(dcu::ethercat::motor_adapter::slots_for_devices(snapshot.online_devices),
-                               dcu::ethercat::motor_adapter::slots_for_devices(snapshot.fault_devices));
+    const auto online = dcu::ethercat::motor_adapter::slots_for_devices(snapshot.online_devices);
+    const auto faults = dcu::ethercat::motor_adapter::slots_for_devices(snapshot.fault_devices);
+    publish_board(online, faults);
+    publish_channels(online, faults);
     if (publication.motor_layout) publish_axes();
     const bool raw_active = dcu::app::gateway_application::raw_state() == dcu::app::gateway_application::RawState::Active;
     if (profile == 1) {

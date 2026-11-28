@@ -12,6 +12,18 @@
 #include "task.h"
 
 static volatile dcu_rtos_diagnostics_t rtos_diagnostics;
+enum { NORMAL_WAKE, FEEDBACK_DRAIN, FEEDBACK_WAKE_QUEUED };
+static uint32_t periodic_wake_state;
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+static volatile struct { uint32_t epoch, sent, skipped; } periodic_delivery[2]
+    __attribute__((section(".noncacheable.bss")));
+#endif
+
+DCU_FAST_CODE void dcu_worker_draining_feedback(void)
+{
+    if (__atomic_load_n(&periodic_wake_state, __ATOMIC_RELAXED) == NORMAL_WAKE)
+        __atomic_store_n(&periodic_wake_state, FEEDBACK_DRAIN, __ATOMIC_RELAXED);
+}
 #if defined(CONFIG_CAN_BATCH_SAMPLE)
 static uint32_t last_wake_us;
 uint32_t dcu_worker_wake_us(void) { return last_wake_us; }
@@ -31,18 +43,24 @@ void ecat_can_task(void *argument)
     uint32_t last_stack_check_ms = 0;
     dcu_worker_timer_start();
     for (;;) {
+        __atomic_store_n(&periodic_wake_state, NORMAL_WAKE, __ATOMIC_RELAXED);
+        dcu_profile_work(WORK_WAIT);
         (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        dcu_profile_wake_mark(WAKE_TASK);
+        dcu_profile_work(WORK_WAKE_CLOCK);
         const uint32_t start_us = dcu_time_now_us();
 #if defined(CONFIG_CAN_BATCH_SAMPLE)
         last_wake_us = start_us;
 #endif
         uint32_t pass_us = start_us;
-        while (dcu_cycle_service_pdo_can(pass_us) == DCU_CYCLE_WAIT_CAN_FEEDBACK) {
-            /* While this image is open, stay on CAN. Each pass checks the
-             * absolute cutoff; CAN pacing and the independent watchdog remain IRQ-driven. */
+        while (dcu_cycle_service_pdo_can(pass_us) == DCU_CYCLE_SERVICE_AGAIN) {
+            /* A fresh latch or pending CAN feedback takes precedence over SSC maintenance. */
             pass_us = dcu_time_now_us();
         }
+        __atomic_store_n(&periodic_wake_state, NORMAL_WAKE, __ATOMIC_RELAXED);
+        dcu_profile_work(WORK_AL_ENTRY);
         dcu_cycle_service_ethercat_al();
+        dcu_profile_work(WORK_HOUSEKEEPING);
         dcu_cycle_record_worker_duration(start_us);
 
         const uint32_t now_ms = dcu_time_now_ms();
@@ -169,6 +187,7 @@ void dcu_worker_timer_isr(void)
     const UBaseType_t mask = portSET_INTERRUPT_MASK_FROM_ISR();
     const bool periodic = dcu_worker_timer_ack();
     const bool latched = dcu_latch_wake_ack();
+    if (latched) dcu_profile_wake_mark(WAKE_IRQ_ACK);
     const bool gap = dcu_can_wake_timer_ack();
     if (gap) {
         DCU_PROFILE_BEGIN();
@@ -179,9 +198,30 @@ void dcu_worker_timer_isr(void)
     if (periodic) {
         DCU_PROFILE_BEGIN();
         dcu_cycle_watchdog_isr();
-        dcu_notify_ecat_can_from_isr();
+        /* Preserve one pending activation. The worker cannot consume it during
+         * this drain; it restores NORMAL_WAKE before every blocking take. */
+        const uint32_t state = __atomic_load_n(&periodic_wake_state, __ATOMIC_RELAXED);
+        const bool notify = latched || state != FEEDBACK_WAKE_QUEUED;
+        if (state == FEEDBACK_DRAIN)
+            __atomic_store_n(&periodic_wake_state, FEEDBACK_WAKE_QUEUED, __ATOMIC_RELAXED);
+        if (latched) dcu_profile_wake_mark(WAKE_NOTIFY);
+        if (notify) dcu_notify_ecat_can_from_isr();
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+        if (profile_epoch) {
+            unsigned i = profile_epoch & 1U;
+            if (periodic_delivery[i].epoch != profile_epoch) {
+                periodic_delivery[i].sent = periodic_delivery[i].skipped = 0;
+                periodic_delivery[i].epoch = profile_epoch;
+            }
+            if (notify) ++periodic_delivery[i].sent;
+            else ++periodic_delivery[i].skipped;
+        }
+#endif
         DCU_PROFILE_END(PROFILE_GPTMR2_PERIODIC);
-    } else if (latched) dcu_notify_ecat_can_from_isr();
+    } else if (latched) {
+        dcu_profile_wake_mark(WAKE_NOTIFY);
+        dcu_notify_ecat_can_from_isr();
+    }
     DCU_PROFILE_END(PROFILE_GPTMR2);
 }
 void dcu_rtos_assert(const char *file, unsigned long line)

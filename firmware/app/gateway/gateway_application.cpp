@@ -35,7 +35,8 @@ struct BatchSample {
 };
 // Task-only diagnostic rows. Like the pipeline, DLM has no dirty D-cache lines at halt.
 volatile BatchSample s_batch_sample[DCU_MOTOR_DEVICE_CAPACITY] __attribute__((section(".fast_ram.bss")));
-static volatile uint32_t batch_return_us, owners_bound_us;
+static volatile uint32_t batch_return_us __attribute__((section(".fast_ram.bss")));
+static volatile uint32_t owners_bound_us __attribute__((section(".fast_ram.bss")));
 static uint32_t collect_begin_us;
 #define DCU_BATCH_SAMPLE(device, observation) (s_batch_sample[(device)].observation)
 uint32_t sample_encoded_time(dcu_batch_clock_t &clock, bool first)
@@ -174,14 +175,20 @@ void GatewayApplication::set_cyclic_feedback_window(uint32_t period_us, uint32_t
 
 void GatewayApplication::preview_control(unsigned device, const motor::Command &command)
 {
-    if (device < device_count_ && (timestamped_motors_ & (1U << device)) &&
+    // Stage directly in task-owned memory, but never overwrite an unsent batch.
+    if (device < device_count_ && (timestamped_motors_ & (1U << device)) && !cyclic_.queued[devices_[device].bus()] &&
         devices_[device].supports_preview() && command.mode == motor::ControlMode::Impedance &&
         (command.control_bits & (motor::Arm | motor::StartMotion | motor::Stop)) ==
             (motor::Arm | motor::StartMotion) &&
-        devices_[device].preview_control(command, preview_.controls[device].frame)) {
+        devices_[device].preview_control(command, cyclic_.frames[device])) {
+        preview_.controls[device].destination = &cyclic_.frames[device];
         preview_.controls[device].command = command;
         preview_.controls[device].counter = devices_[device].preview_counter();
         preview_.controls[device].exact_zero_pdo = devices_[device].is_zero_pdo(command);
+        const unsigned bus = devices_[device].bus();
+        preview_.fd[device] = state_.channels[bus].frame_format != 0;
+        const unsigned bytes = dcu_can_dlc_to_bytes(cyclic_.frames[device].dlc, preview_.fd[device]);
+        preview_.wire_cost[device] = frame_us(bus, bytes) + frame_us(bus, devices_[device].reply_bytes());
 #if defined(CONFIG_CAN_BATCH_SAMPLE)
         preview_.encoded_us[device] = sample_encoded_time(preview_.clock, !preview_.mask);
 #endif
@@ -195,7 +202,7 @@ void GatewayApplication::preload_preview(unsigned bus, uint32_t image_sequence)
     for (unsigned index = 0; index < bus_device_count_[bus]; ++index) {
         unsigned device = devices_on_bus_[bus][index];
         if (!(preview_.mask & (1U << device))) continue;
-        auto &frame = preview_.controls[device].frame;
+        auto &frame = cyclic_.frames[device];
         frame.flags = state_.channels[bus].frame_format ? DCU_CAN_FLAG_FD | DCU_CAN_FLAG_BRS : 0;
         const dcu_can_batch_item_t head{index, &frame};
         dcu_can_preload_head(bus, &head, preview_.sequence, image_sequence);
@@ -286,7 +293,7 @@ void GatewayApplication::revoke_business()
     for (unsigned i = 0; i < device_count_; ++i) devices_[i].reset_session();
 }
 
-void GatewayApplication::step_startup(uint32_t now)
+DCU_FAST_CODE void GatewayApplication::step_startup(uint32_t now)
 {
     if (startup_.running() && state_.seen_cycle &&
         now - state_.last_command_ms >= state_.board_command.lease_ms) {
@@ -294,6 +301,7 @@ void GatewayApplication::step_startup(uint32_t now)
         startup_.invalidate(DCU_GATEWAY_REASON_MASTER_TIMEOUT, now);
         state_.board_fault |= 4;
     }
+    dcu_profile_path(PATH_LEASE);
     bool healthy = true;
     // In bridge mode a CAN fault is handled by that controller, not by the EtherCAT session.
     if (state_.mode != OperatingMode::SingleFd) {
@@ -301,11 +309,13 @@ void GatewayApplication::step_startup(uint32_t now)
             if (state_.channels[bus].enabled && dcu_can_bus_state(bus) >= DCU_CAN_BUS_OFF)
                 healthy = false;
     }
+    dcu_profile_path(PATH_HEALTH);
     const auto before = startup_.current_state();
     if (state_.operational && layout_.running && before != DCU_GATEWAY_RUNNING) layout_fault();
     if (before == DCU_GATEWAY_HOLD && healthy) revoke_business();
     // A neutral-only profile gates local transport, not readiness to move.
     startup_.step(now, raw_only(state_.mode) ? 0 : readiness_devices_, healthy);
+    dcu_profile_path(PATH_STEP);
     if (state_.operational && startup_.resume()) state_.owner = OWNER_PDO;
     const auto after = startup_.current_state();
     if (state_.operational && (layout_.phase == PDO_ACTIVE || layout_.switching()) &&
@@ -435,6 +445,7 @@ DCU_FAST_CODE bool GatewayApplication::accept_candidate(const CycleCommand &cand
         return true;
     }
     neutral_run_.sent_this_cycle = 0;
+    dcu_profile_path(PATH_SESSION);
 #if defined(CONFIG_CAN_BATCH_SAMPLE)
     dcu_batch_clock_t encode_clock{};
     bool first_encode = true;
@@ -667,7 +678,10 @@ DCU_FAST_CODE bool GatewayApplication::consume_feedback(unsigned c, const dcu_ca
             sample.collect_us = collect_begin_us;
             sample.decode_us = dcu_time_now_us();
 #endif
-            if (!device.consume_feedback(frame, stamp.observed_ms, now) || !device.active() ||
+            dcu_profile_feedback_begin(index, c, frame.id, state_.last_cycle);
+            const bool consumed = device.consume_feedback(frame, stamp.observed_ms, now);
+            dcu_profile_feedback_mark(FEEDBACK_END);
+            if (!consumed || !device.active() ||
                 device.cyclic_feedback_count() == before) return false;
             DCU_BATCH_SAMPLE(index, decoded_us = dcu_time_now_us());
             if (!stage_device(index, now)) return false;
@@ -771,8 +785,13 @@ DCU_FAST_CODE void GatewayApplication::submit_cyclic_batches(unsigned buses, uin
                 count = 0;
                 break;
             }
-            const auto bytes = dcu_can_dlc_to_bytes(cyclic_.frames[a].dlc, state_.channels[c].frame_format != 0);
-            costs[c][count] = frame_us(c, bytes) + frame_us(c, devices_[a].reply_bytes());
+            const bool fd = state_.channels[c].frame_format != 0;
+            if ((cyclic_.prepacked[c] & (1U << bus_device_index)) && preview_.fd[a] == fd) {
+                costs[c][count] = preview_.wire_cost[a];
+            } else {
+                const unsigned bytes = dcu_can_dlc_to_bytes(cyclic_.frames[a].dlc, fd);
+                costs[c][count] = frame_us(c, bytes) + frame_us(c, devices_[a].reply_bytes());
+            }
             total_cost += costs[c][count];
             items[c][count++] = {bus_device_index, &cyclic_.frames[a]};
         }
@@ -836,6 +855,7 @@ DCU_FAST_CODE void GatewayApplication::service_cyclic_feedback(uint32_t now, uin
     if (tx_open && pending) submit_cyclic_batches(pending, now, now_us);
     if (tx_open && neutral_run_.active && !(cyclic_.buses & (1U << neutral_run_.bus)))
         process_bus(neutral_run_.bus, now, now_us);
+    if (live) dcu_worker_draining_feedback();
     for (unsigned n = 0; live && n < DCU_MOTOR_DEVICE_CAPACITY; ++n) {
         const uint32_t scan_us = dcu_time_now_us();
         if (static_cast<int32_t>(cyclic_.deadline_us - scan_us) <= 0) return;
@@ -867,7 +887,7 @@ DCU_FAST_CODE void GatewayApplication::service_cyclic_feedback(uint32_t now, uin
         if (!cyclic_feedback_missing()) return;
     }
 }
-ProcessResult GatewayApplication::process(const CycleCommand *candidate, uint32_t now_us)
+DCU_FAST_CODE ProcessResult GatewayApplication::process(const CycleCommand *candidate, uint32_t now_us)
 {
     ProcessResult result{};
     if (layout_.topology) {
@@ -886,6 +906,7 @@ ProcessResult GatewayApplication::process(const CycleCommand *candidate, uint32_
         return result;
     state_.last_process_us = now_us;
     uint32_t now = dcu_time_now_ms();
+    if (candidate) dcu_profile_path(PATH_CLOCK);
     step_startup(now);
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
     if (candidate) dcu_profile_dispatch_mark(DISPATCH_STARTUP_CHECKED);
@@ -898,6 +919,7 @@ ProcessResult GatewayApplication::process(const CycleCommand *candidate, uint32_
     if (result.accepted && cyclic_.required) dcu_profile_dispatch_mark(DISPATCH_ACCEPTED);
 #endif
     check_timeouts(now);
+    if (result.accepted) dcu_profile_path(PATH_TIMEOUTS);
     if (cyclic_feedback_missing()) {
         const auto reserved_buses = cyclic_.buses;
         // Non-requested devices keep their ordinary snapshot. Requested ones are
@@ -916,8 +938,10 @@ ProcessResult GatewayApplication::process(const CycleCommand *candidate, uint32_
     }
     for (unsigned c = 0; c < DCU_DEVICE_CAN_BUS_COUNT; c++) {
         if (!state_.channels[c].enabled) continue;
+        if (!candidate) dcu_profile_work(WORK_BUS0 + c);
         process_bus(c, now, now_us);
     }
+    if (!candidate) dcu_profile_work(WORK_IDLE_GATEWAY);
     if (!startup_.running() && state_.owner != OWNER_NONE) {
         layout_fault();
         revoke_business();

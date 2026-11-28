@@ -84,7 +84,11 @@ void BjcxMotorDriver::status_poll_submitted(uint32_t now)
 Result BjcxMotorDriver::decode(const CanFrame &frame, Feedback &out) const noexcept
 {
     if (!can_id_) return Result::NotConfigured;
-    return bjcx::decode_status_reply(can_id_, frame, out) ? Result::Ok : Result::InvalidFrame;
+    if (!bjcx::decode_status_reply(can_id_, frame, out)) return Result::InvalidFrame;
+    constexpr uint32_t required = Position | Velocity | Current | MotorTemperature | MosTemperature;
+    out.compact_valid = !out.motor_fault && (out.valid_fields & required) == required &&
+        bjcx_feedback8(frame.data, out.compact_value);
+    return Result::Ok;
 }
 
 uint8_t BjcxMotorDriver::max_rx_bytes() const

@@ -37,6 +37,10 @@
 #define INCLUDE_xTaskGetSchedulerState 1
 
 #ifndef __ASSEMBLER__
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+void dcu_profile_switched_in(const void *task);
+#define traceTASK_SWITCHED_IN() dcu_profile_switched_in((const void *)pxCurrentTCB)
+#endif
 void dcu_rtos_assert(const char *file, unsigned long line);
 #define configASSERT(condition) do { if (!(condition)) dcu_rtos_assert(__FILE__, __LINE__); } while (0)
 #endif

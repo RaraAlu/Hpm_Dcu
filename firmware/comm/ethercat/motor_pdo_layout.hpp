@@ -18,6 +18,12 @@ namespace dcu::ethercat::pdo_layout {
 
 inline constexpr unsigned profile_count = 4, assignment_capacity = 44;
 inline constexpr uint16_t absent = UINT16_MAX;
+#ifdef MC_COMPACT_MIT_PDO
+inline constexpr unsigned motor_command_bytes = sizeof(mc_motor_command8_t), motor_feedback_bytes = sizeof(mc_motor_feedback8_t);
+static_assert(motor_command_bytes == 8 && motor_feedback_bytes == 8);
+#else
+inline constexpr unsigned motor_command_bytes = sizeof(mc_axis_rx_t), motor_feedback_bytes = sizeof(mc_axis_tx_t);
+#endif
 using MappedSideband = std::conditional_t<(dcu_profile_pdo::sideband_bus >= 0), mc_classic_slot_t, mc_sideband_t>;
 constexpr unsigned mapped_size(const dcu_profile_pdo::Image &image, unsigned object)
 {
@@ -64,8 +70,8 @@ struct Layout {
     {
         if (mode == 3) return dcu_can_event::bytes(buses);
         if (mode == 2) return (tx ? sizeof(mc_board_tx_t) : sizeof(mc_board_rx_t)) + count(buses) * sizeof(canfd_bus_pdo_t);
-        return (tx ? sizeof(mc_board_tx_t) + count(buses) * sizeof(mc_channel_tx_t) + count(feedback_axes) * sizeof(mc_axis_tx_t) :
-                     sizeof(mc_board_rx_t) + count(buses) * sizeof(mc_channel_rx_t) + count(command_axes) * sizeof(mc_axis_rx_t)) +
+        return (tx ? sizeof(mc_board_tx_t) + count(buses) * sizeof(mc_channel_tx_t) + count(feedback_axes) * motor_feedback_bytes :
+                     sizeof(mc_board_rx_t) + count(buses) * sizeof(mc_channel_rx_t) + count(command_axes) * motor_command_bytes) +
                (mode == 1 ? sizeof(MappedSideband) : 0U);
     }
 };

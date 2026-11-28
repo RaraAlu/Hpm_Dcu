@@ -193,6 +193,10 @@ UINT8 MC_OD_Read(UINT16 index, UINT8 sub, UINT32 bytes, UINT16 *data, UINT8 comp
             return ABORTIDX_PARAM_LENGTH_ERROR;
         if (index >= 0x6200 && index < 0x6200 + ENCOS_AXIS_COUNT)
             adapter::refresh_axis_feedback(index - 0x6200);
+#ifdef MC_COMPACT_MIT_PDO
+        else if (index >= 0x6800 && index < 0x6800 + ENCOS_AXIS_COUNT)
+            adapter::refresh_axis_feedback(index - 0x6800);
+#endif
         else if (index >= 0x2400 && index < 0x2400 + 16 * ENCOS_AXIS_COUNT &&
                  (index - 0x2400) % 16 == 0)
             adapter::refresh_axis_feedback((index - 0x2400) / 16);
