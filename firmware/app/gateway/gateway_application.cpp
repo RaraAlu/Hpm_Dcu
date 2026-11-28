@@ -37,10 +37,20 @@ volatile BatchSample s_batch_sample[DCU_MOTOR_DEVICE_CAPACITY] __attribute__((se
 static volatile uint32_t batch_return_us, owners_bound_us;
 static uint32_t collect_begin_us;
 #define DCU_BATCH_SAMPLE(device, observation) (s_batch_sample[(device)].observation)
-inline void capture_batch_time(uint32_t &us) { us = dcu_time_now_us(); }
+uint32_t sample_encoded_time(dcu_batch_clock_t &clock, bool first)
+{
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    const uint32_t begin = dcu_profile_cycle();
+#endif
+    const uint32_t stamp = dcu_batch_sample_us(&clock, first);
+#if defined(CONFIG_IRQ_CYCLE_PROFILE)
+    const uint32_t elapsed = dcu_profile_cycle() - begin;
+    dcu_profile_preview_time(elapsed, first || clock.direct_only, clock.span_ticks);
+#endif
+    return stamp;
+}
 #else
 #define DCU_BATCH_SAMPLE(device, observation) ((void)0)
-inline void capture_batch_time(uint32_t &) {}
 #endif
 
 bool newer(uint32_t a, uint32_t b)
@@ -170,7 +180,9 @@ void GatewayApplication::preview_control(unsigned device, const motor::Command &
         devices_[device].preview_control(command, preview_.controls[device].frame)) {
         preview_.controls[device].command = command;
         preview_.controls[device].counter = devices_[device].preview_counter();
-        capture_batch_time(preview_.encoded_us[device]);
+#if defined(CONFIG_CAN_BATCH_SAMPLE)
+        preview_.encoded_us[device] = sample_encoded_time(preview_.clock, !preview_.mask);
+#endif
         preview_.mask |= 1U << device;
     }
 }

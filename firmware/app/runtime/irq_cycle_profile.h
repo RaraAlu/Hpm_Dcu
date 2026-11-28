@@ -31,6 +31,7 @@ enum dcu_preview_boundary { PREVIEW_DECODED, PREVIEW_ENCODED, PREVIEW_LOADED };
 void dcu_profile_preview_begin(uint32_t command, uint32_t image);
 void dcu_profile_preview_mark(unsigned boundary);
 void dcu_profile_preview_write(unsigned bus, uint32_t begin, uint32_t end);
+void dcu_profile_preview_time(uint32_t elapsed, bool direct, uint32_t span_ticks);
 void dcu_profile_sync(uint32_t epoch);
 void dcu_profile_select(uint32_t epoch, uint32_t sync_us, uint32_t sequence, uint32_t prepare_max, uint32_t write_max);
 void dcu_profile_stop(void);

@@ -4,10 +4,14 @@ import struct
 
 
 RECORD = struct.Struct("<111I")
+CLOCK = struct.Struct("<5I")
+RECORD_SIZES = (RECORD.size, RECORD.size + CLOCK.size)
 
 
 def summarize(data, preview, hz):
-    command, image, start, decoded, encoded, loaded, count, *tail = RECORD.unpack(data)
+    if len(data) not in RECORD_SIZES:
+        raise ValueError("unknown preview phase record layout")
+    command, image, start, decoded, encoded, loaded, count, *tail = RECORD.unpack_from(data)
     if preview["decision"] in ("not_seen", "not_prepared"):
         return {"measured": False, "reason": preview["decision"]}
     if (command, image) != (preview["command"], preview["image_sequence"]):
@@ -52,5 +56,12 @@ def summarize(data, preview, hz):
             if not boundaries[2] <= begin <= end <= boundaries[3]:
                 raise ValueError("CAN write outside preload phase")
             writes[bus] = measure(begin, end)
-    return dict(measured=True, command=command, image_sequence=image, phases=phases,
-                format_and_write_by_bus=writes, total=measure(0, boundaries[-1]), irq_intervals=count)
+    result = dict(measured=True, command=command, image_sequence=image, phases=phases,
+                  format_and_write_by_bus=writes, total=measure(0, boundaries[-1]), irq_intervals=count)
+    if len(data) > RECORD.size:
+        samples, direct, cycles, span, machine_hz = CLOCK.unpack_from(data, RECORD.size)
+        if not machine_hz or direct > samples or cycles > boundaries[2] - boundaries[1]:
+            raise ValueError("inconsistent preview timestamp measurements")
+        result["device_timestamps"] = dict(samples=samples, direct_reads=direct, derived=samples - direct,
+                                           wall_us=cycles * 1e6 / hz, anchor_span_us=span * 1e6 / machine_hz)
+    return result

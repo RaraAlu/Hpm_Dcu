@@ -11,6 +11,12 @@ extern "C" {
 uint32_t dcu_time_now_us(void);
 #if defined(CONFIG_CAN_BATCH_SAMPLE)
 uint32_t dcu_worker_wake_us(void);
+/* Diagnostic timestamps only. Re-anchor on the first encoded motor of each image. */
+typedef struct {
+    uint32_t reference_us, reference_ticks, span_ticks;
+    bool direct_only;
+} dcu_batch_clock_t;
+uint32_t dcu_batch_sample_us(dcu_batch_clock_t *clock, bool first);
 #endif
 /* Low machine timer word for sub-microsecond intervals shorter than one wrap. */
 uint32_t dcu_time_ticks(void);

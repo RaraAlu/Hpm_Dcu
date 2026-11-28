@@ -54,6 +54,28 @@ DCU_FAST_CODE uint32_t dcu_time_now_us(void)
 {
     return GPTMR_CHANNEL_CNT_COUNTER_GET(DCU_TIMEBASE_TIMER->CHANNEL[DCU_TIMEBASE_CHANNEL].CNT);
 }
+
+#if defined(CONFIG_CAN_BATCH_SAMPLE)
+DCU_FAST_CODE uint32_t dcu_batch_sample_us(dcu_batch_clock_t *clock, bool first)
+{
+    enum { ticks_per_us = DCU_MACHINE_TIMER_HZ / 1000000U };
+    _Static_assert(ticks_per_us && DCU_MACHINE_TIMER_HZ % 1000000U == 0, "integral machine ticks per us");
+    if (first) {
+        const uint32_t before = dcu_time_ticks();
+        clock->reference_us = dcu_time_now_us();
+        const uint32_t span = dcu_time_ticks() - before;
+        clock->reference_ticks = before + span / 2U;
+        clock->span_ticks = span;
+        // A long preemption between the reads makes the clock correspondence uncertain.
+        clock->direct_only = span > 8U * ticks_per_us;
+        return clock->reference_us;
+    }
+    if (clock->direct_only) return dcu_time_now_us();
+    const uint32_t elapsed = dcu_time_ticks() - clock->reference_ticks;
+    return clock->reference_us + (elapsed + ticks_per_us / 2U) / ticks_per_us;
+}
+#endif
+
 void dcu_worker_timer_start(void)
 {
     gptmr_channel_config_t config;

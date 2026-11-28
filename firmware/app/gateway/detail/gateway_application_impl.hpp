@@ -2,6 +2,7 @@
 #define DCU_GATEWAY_APPLICATION_IMPL_HPP
 
 #include "motor_instance.hpp"
+#include "realtime_port.h"
 #include "can/can_bus_scheduler.hpp"
 #include "gateway_application.hpp"
 #include "gateway_configuration.hpp"
@@ -177,7 +178,10 @@ private:
     uint32_t timestamped_motors_{};
     struct {
         uint32_t mask{}, sequence{};
+#if defined(CONFIG_CAN_BATCH_SAMPLE)
+        dcu_batch_clock_t clock{};
         uint32_t encoded_us[DCU_MOTOR_DEVICE_CAPACITY]{};
+#endif
         motor::ControlPreview controls[DCU_MOTOR_DEVICE_CAPACITY]{};
     } preview_{};
     struct CyclicFeedback {

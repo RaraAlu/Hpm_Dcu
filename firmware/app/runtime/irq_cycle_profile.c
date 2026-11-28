@@ -26,6 +26,7 @@ static volatile struct {
 static volatile struct {
     uint32_t command, image, start, ends[3], count;
     uint32_t writes[4][2], intervals[32][3];
+    uint32_t timestamps, direct_reads, sampling_cycles, anchor_span_ticks, machine_hz;
 } preview_phases PROFILE_RAM;
 static uint32_t preview_open;
 
@@ -35,6 +36,9 @@ void dcu_profile_preview_begin(uint32_t command, uint32_t image)
     preview_phases.command = command;
     preview_phases.image = image;
     preview_phases.count = 0;
+    preview_phases.timestamps = preview_phases.direct_reads = preview_phases.sampling_cycles = 0;
+    preview_phases.anchor_span_ticks = 0;
+    preview_phases.machine_hz = dcu_time_tick_hz();
     for (unsigned bus = 0; bus < 4; ++bus)
         preview_phases.writes[bus][0] = preview_phases.writes[bus][1] = 0;
     __atomic_store_n(&preview_open, 1U, __ATOMIC_RELEASE);
@@ -54,6 +58,15 @@ void dcu_profile_preview_write(unsigned bus, uint32_t begin, uint32_t end)
         preview_phases.writes[bus][0] = begin;
         preview_phases.writes[bus][1] = end;
     }
+}
+
+void dcu_profile_preview_time(uint32_t elapsed, bool direct, uint32_t span_ticks)
+{
+    if (!__atomic_load_n(&preview_open, __ATOMIC_ACQUIRE)) return;
+    ++preview_phases.timestamps;
+    preview_phases.direct_reads += direct;
+    preview_phases.sampling_cycles += elapsed;
+    preview_phases.anchor_span_ticks = span_ticks;
 }
 
 DCU_FAST_CODE void dcu_profile_irq(unsigned source, uint32_t epoch, uint32_t begin, uint32_t end)

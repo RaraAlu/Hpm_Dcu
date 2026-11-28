@@ -79,9 +79,10 @@ def locate_symbols(image, dumps):
     for artifact, (symbol, size) in dumps.items():
         matches = [fields for fields in lines if len(fields) == 4 and
                    (fields[3].endswith(symbol) if artifact == "batch-sample" else fields[3] == symbol)]
-        require(len(matches) == 1 and int(matches[0][1], 16) == size,
+        sizes = size if isinstance(size, tuple) else (size,)
+        require(len(matches) == 1 and int(matches[0][1], 16) in sizes,
                 f"missing or changed {symbol} layout; cannot decode HPM evidence")
-        result[artifact] = (int(matches[0][0], 16), size)
+        result[artifact] = (int(matches[0][0], 16), int(matches[0][1], 16))
     return result
 
 
@@ -301,7 +302,7 @@ def run_shot(args):
             symbols.update(locate_symbols(elf, {"preview_shot": ("preview_shot", 40)}))
             if args.preview_phases:
                 import preview_phases
-                symbols.update(locate_symbols(elf, {"preview_phases": ("preview_phases", preview_phases.RECORD.size)}))
+                symbols.update(locate_symbols(elf, {"preview_phases": ("preview_phases", preview_phases.RECORD_SIZES)}))
         image_sha = sha(elf)
         require(remote(args, run / "rk-preflight.log", "check", manifest, 30) == 0, "RK preflight failed")
         with protected_server(args, run, image_sha) as image:
