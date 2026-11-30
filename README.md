@@ -1,8 +1,17 @@
 # DCU 开发工程
 
-独立的 HPM5E31 EtherCAT / ENCOS 固件副本，开发环境为 Ubuntu 24.04 x86_64、CMake、厂商 GNU 工具链、OpenOCD 和 J-Link JTAG。
+HPM5E31 运行 EtherCAT 从站和 CAN 网关，RK3588 上的 IgH / `DriverModule` 运行主站周期。固件源码在 `firmware/`，第三方栈在 `third_party/`。Ubuntu 只编译，不运行宿主回归。
 
-HPM 运行 EtherCAT 从站和 CAN 网关，RK3588 上的 IgH / `DriverModule` 运行生产周期。固件源码在 `firmware/`，第三方栈在 `third_party/`。Ubuntu 只编译，不运行宿主回归；生产验收不使用诊断镜像替代电机往返。
+目标是让同一份 HPM 固件和 RK 程序仅靠 RK Profile 配置已支持的外设。目前 PREOP 可以选择启动目录内的通道和设备；新增目录外路由或改变线格式，仍须生成配套契约，不能当作在线切换。
+
+## 当前配置与验收
+
+| 构建输入 | 完整 MotorWithRaw 布局（SM2 / SM3） | 已知边界 |
+| --- | --- | --- |
+| 仓库默认的[生产 CAN 配置](firmware/app/profile/cfg/生产CAN配置.yaml)，rev 11 | 388 / 492 B | 13 台电机均为 `motion_parameters: pending`；有双向映射不等于允许发送运动命令。 |
+| WG3 整机配置 `wg3.yaml`，四小时台架所用 rev 14 | 180 / 180 B | CAN1/2/3 分别接 3/5/5 台电机。500 Hz 全零 MIT 连续 7,200,000 拍均在 N+1 收齐 13 台本拍反馈，每台 TX 完成计数增加 7,200,000。 |
+
+[四小时实板记录](docs/验证记录/十三轴四小时回环与RK拍间抖动.md)区分了业务通过、释放前回到 PREOP，以及释放后首次 SDO 读超时。该结果不覆盖单路 7 台、非零运动或其他镜像。两套配置均可使用 `hpm-release`；RK 必须使用**同次构建导出的契约**，不能按预设名称选映射。
 
 ## 从哪里开始
 
@@ -10,11 +19,11 @@ HPM 运行 EtherCAT 从站和 CAN 网关，RK3588 上的 IgH / `DriverModule` �
 | --- | --- |
 | 搭建环境、选择预设、受保护下载 | [环境准备](docs/当前说明/环境依赖与外部资源准备.md) · [编译调试下载](docs/当前说明/编译调试下载经验总结.md) · [上板前提](AGENTS.md) |
 | 核对 Profile 和双向 PDO | [启动配置与在线选择](docs/当前说明/按启动配置生成周期布局.md) |
-| 理解一拍电机命令或 88 B 透传 | [周期锁存与反馈发布](docs/当前说明/周期锁存与反馈发布契约.md) · [SingleFd 布局与同步](docs/当前说明/透传布局切换.md) |
+| 理解一拍电机命令或按通道透传 | [周期锁存与反馈发布](docs/当前说明/周期锁存与反馈发布契约.md) · [SingleFd 布局与同步](docs/当前说明/透传布局切换.md) |
 | 审查固件的中断、实时性、发送授权及掉电行为 | [MCU 固件审查规则](docs/当前说明/MCU固件审查规则.md) |
 | 修改驱动、查询或授权 | [设备驱动接入](docs/当前说明/设备驱动扩展与接入规范.md) · [生产启动与重连](docs/当前说明/生产网关一次确认接入.md) |
 | 清理 RK 主站驱动及其测试夹具 | [WG3 驱动模块手工清理清单](docs/设计资料/WG3驱动模块手工清理清单.md) |
-| 查证据、看下一步 | [十三轴单拍反馈验收](docs/验证记录/2026-11-29-十三轴单拍反馈验收.md) · [文档索引](docs/文档索引.md) · [项目总计划](docs/设计资料/项目总计划.md)（唯一执行计划） |
+| 查证据、看下一步 | [十三轴单拍与 60 秒结果](docs/设计资料/500Hz电机反馈超期全流程修复方案.md) · [四小时结果](docs/验证记录/十三轴四小时回环与RK拍间抖动.md) · [文档索引](docs/文档索引.md) · [项目总计划](docs/设计资料/项目总计划.md) |
 
 当前生产配置的接线、运动参数授权和验收边界见[启动配置与在线选择](docs/当前说明/按启动配置生成周期布局.md)。编译通过不代表当前镜像的实机收发已经验收。
 
@@ -32,7 +41,7 @@ python3 scripts/dcu.py doctor
 python3 scripts/dcu.py build --preset hpm-debug
 ```
 
-默认生产版（RK 使用同次构建导出的契约）：
+生产构建（不接板）。首次构建 WG3 版本，先按[构建与核对](docs/当前说明/按启动配置生成周期布局.md#构建与核对)配置整机 YAML 和生成器；未指定时，全新构建目录使用仓库默认 Profile。
 
 ```bash
 python3 scripts/dcu.py build --preset hpm-release
@@ -46,6 +55,7 @@ build/hpm-debug/output/dcu.bin
 build/hpm-debug/output/dcu.map
 build/hpm-debug/image-check.json
 build/hpm-release/output/dcu.elf
+build/hpm-release/firmware/profile-contract/protocol/ethercat/
 ```
 
 不需要手动设置全局 `HPM_SDK_BASE` 或交叉编译器 PATH。根 `CMakePresets.json` 仅引用 [cmake/cfg/CMakePresets.json](cmake/cfg/CMakePresets.json)，实际构建参数只维护一份。Presets 和脚本使用当前工程内的工具与 SDK，普通构建不会访问 J-Link。
@@ -100,7 +110,7 @@ bash scripts/setup-usb.sh
 
 向导分三步：安装仅匹配该 VID/PID 的 udev 规则、重载规则、重新插拔并检查权限。sudo 密码只在本机终端输入，不会写入文件；不要用 sudo 启动整个 VS Code。向导不执行 JTAG、复位或烧录命令，重新插拔前仍应隔离电机动力。
 
-本机私有 `scripts/cfg/board.local.json` 不随仓库交付，见[未确认的配置模板](scripts/cfg/board.example.json)。历史 Linux Flash 探测返回 1 MiB 容量、4 KiB 扇区，并完成烧录和回读。用户确认电机动力隔离并授权本次复位、暂停和烧录；这些条件不代表以后每次操作都自动成立。换板、换接线或首次联调前必须重新确认：
+本机私有 `scripts/cfg/board.local.json` 不随仓库交付，见[未确认的配置模板](scripts/cfg/board.example.json)。历史 Linux Flash 探测返回 1 MiB 容量、4 KiB 扇区，并完成烧录和回读。该次授权不适用于下一次操作。每次复位、暂停或烧录前都须确认动力隔离和本次操作范围；换板、换接线或首次联调前还须逐项核对：
 
 1. J-Link 型号、固件、VTref/GND、电源及 TCK/TMS/TDI/TDO 接线。
 2. nSRST 确实接到目标复位脚；当前配置为 `srst_only`。
@@ -112,9 +122,9 @@ bash scripts/setup-usb.sh
 每次硬件操作还需要单独输入 `RESET_TARGET`，不将确认保存进 CMake 缓存。以下命令均会复位/暂停目标，不能在电机动力未隔离时随意运行：
 
 ```bash
-python3 scripts/dcu.py verify --confirm-target RESET_TARGET
-python3 scripts/dcu.py flash --confirm-target RESET_TARGET
-python3 scripts/dcu.py debug-server --confirm-target RESET_TARGET
+python3 scripts/dcu.py verify --preset hpm-release --confirm-target RESET_TARGET
+python3 scripts/dcu.py flash --preset hpm-release --confirm-target RESET_TARGET
+python3 scripts/dcu.py debug-server --preset hpm-release --confirm-target RESET_TARGET
 ```
 
 `verify` 只校验映像，不写 Flash，但仍会复位、运行探测算法并暂停目标。已有映像与当前 ELF 不一致时，不允许继续使用错误符号调试。调试期间不要同时重新构建该配置的 ELF。
@@ -135,7 +145,7 @@ CMake 也有 `check-image`、`flash`、`verify`、`debug-server` 目标。后三
 
 暂停 CPU 后，软件命令租约、反馈超时处理和 PDO 刷新也会停止。不要用断点验证 EtherCAT 实时周期或实际停机时延，也不要认为 CPU 停在断点处电机就一定安全。
 
-## 验证与已知问题
+## 早期调试工具验证
 
 以下是 2026-11-13 当时的记录；其中的宿主测试和 CTest 入口不再作为当前构建步骤：
 
@@ -154,4 +164,4 @@ CMake 也有 `check-image`、`flash`、`verify`、`debug-server` 目标。后三
 
 原 SSC 的 GCC 警告按其验证记录保留，不通过屏蔽警告宣称通过。旧脚本已删除；目前的[协议生成来源及隔离再生成校验](docs/当前说明/生成文件与来源清单.md)与当时状态不同。
 
-`docs/` 中现存文件与子目录统一使用中文名称。`legacy/` 和 `docs/历史资料/` 已删除，仅保留当前说明、设计规划和有效验证记录；旧材料可从 Git 历史追溯，不保留工作区副本。历史验证记录中的旧目录和 Windows 路径只代表当时状态，不作为当前操作入口。
+历史验证记录中的旧目录和 Windows 路径只代表当时状态，不作为当前操作入口。当前说明、设计资料和实测记录从[文档索引](docs/文档索引.md)进入。
