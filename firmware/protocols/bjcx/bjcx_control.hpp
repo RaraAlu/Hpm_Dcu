@@ -7,7 +7,7 @@ namespace dcu::bjcx {
 
 // CiH408 wire values, not EtherCAT axis units or model-specific limits.
 struct MitWireCommand {
-    uint16_t kp_deci{}, kd_deci{};
+    uint16_t kp_raw{}, kd_raw{};
     float position_deg{}, velocity_rpm{};
     int16_t feedforward_raw{};
     uint8_t counter{};

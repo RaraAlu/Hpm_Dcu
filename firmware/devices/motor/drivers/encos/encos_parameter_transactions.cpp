@@ -95,6 +95,11 @@ static bool decode_query(unsigned a, uint8_t code, const dcu_can_frame_t *f, ser
     } else if (((code >= 23 && code <= 28) || (code >= 32 && code <= 34)) && f->dlc == 6) {
         decoded.pair[0] = encos_be16(d + 2);
         decoded.pair[1] = encos_be16(d + 4);
+        if (t->internal && code >= 23 && code <= 27) {
+            observation.range_code = code;
+            observation.range_min = decoded.pair[0];
+            observation.range_max = decoded.pair[1];
+        }
         ok = true;
     } else if (code == 29 && f->dlc == 7 && d[2] >= 1 && d[2] <= 3) {
         t->uuid[d[2] - 1] = encos_be32(d + 3);

@@ -36,7 +36,7 @@ private:
     Capabilities capabilities_{};
     uint32_t requested_ms_{}, received_ms_{}, valid_fields_{};
     uint16_t can_id_{}, period_ms_{}, timeout_ms_{};
-    int32_t velocity_urad_s_{};
+    int32_t position_urad_{}, velocity_urad_s_{};
     uint8_t counter_{};
     bool requested_{}, received_{}, neutral_mit_{}, cyclic_mit_{}, waiting_for_status_{}, ambiguous_status_{};
 };

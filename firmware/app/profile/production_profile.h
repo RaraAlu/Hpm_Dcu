@@ -22,6 +22,7 @@ typedef struct {
     bool neutral_mit_only;
     uint32_t neutral_mit_frame_limit;
     bool motion_parameters_pending;
+    uint32_t bjcx_mit_revision;
 } dcu_motor_device_profile_t;
 
 typedef struct {

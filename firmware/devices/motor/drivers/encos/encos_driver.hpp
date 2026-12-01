@@ -37,6 +37,8 @@ private:
     detail::EncosSessionState queries_{};
     bool configured_{};
     bool centered_mit_zero_{};
+    bool read_mit_ranges_{};
+    uint8_t next_range_query_{};
 };
 
 }

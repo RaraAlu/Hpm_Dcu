@@ -81,6 +81,7 @@ motor::MotorConfiguration motor_configuration(const dcu_motor_device_profile_t &
     motor.protocol = device.protocol;
     motor.neutral_mit_only = device.neutral_mit_only;
     motor.motion_parameters_pending = device.motion_parameters_pending;
+    motor.bjcx_mit_revision = device.bjcx_mit_revision;
     motor.type = device.type;
     return motor;
 }

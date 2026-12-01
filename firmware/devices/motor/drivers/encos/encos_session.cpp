@@ -32,20 +32,25 @@ void EncosMotorDriver::bind_session(unsigned device, unsigned bus, uint8_t forma
 bool EncosMotorDriver::query_ready(uint32_t now) const
 {
     const auto sample = query_sample(now);
-    return sample.online && (sample.valid_fields & (Position | Velocity | Current)) ==
+    return !next_range_query_ && sample.online && (sample.valid_fields & (Position | Velocity | Current)) ==
            (Position | Velocity | Current);
 }
 
 bool EncosMotorDriver::prepare_start(const Command &command, uint32_t now, Command &first)
 {
     const bool no_effort = impedance_without_effort(command);
-    if (!query_ready(now) || std::fabs(double(queries_.velocity)) > 20000.0 ||
+    if (!query_ready(now)) return false;
+    if (!read_mit_ranges_ && (std::fabs(double(queries_.velocity)) > 20000.0 ||
         (!no_effort && (command.mode == ControlMode::Position || command.mode == ControlMode::Impedance) &&
-         std::fabs(double(command.position_urad) - queries_.position) > 100000.0))
+         std::fabs(double(command.position_urad) - queries_.position) > 100000.0)))
         return false;
 
     parameters::abort_internal(queries_.bus);
-    if (no_effort) {
+    if (read_mit_ranges_) {
+        first = command;
+        if (command.kp_centi) first.position_urad = queries_.position;
+        first.velocity_urad_s = first.torque_mNm = 0;
+    } else if (no_effort) {
         first = command;
     } else {
         first = {};
@@ -61,6 +66,9 @@ bool EncosMotorDriver::prepare_start(const Command &command, uint32_t now, Comma
 bool EncosMotorDriver::start_query(uint32_t now, bool active)
 {
     auto &q = queries_;
+    if (!active && next_range_query_)
+        return parameters::start_query(q.bus, q.device, next_range_query_, 1, now,
+                                       ParameterDialect::EncosLegacy, route_.can_id, q.frame_format);
     for (unsigned k = active ? 3u : 0u; k < 4; ++k) {
         const auto period = k == 3 ? q.power_period_ms : query_period_ms[k];
         if (!period || ((q.requested_mask & (1u << k)) && now - q.request_ms[k] < period))
@@ -82,6 +90,25 @@ ObservationResult EncosMotorDriver::observe(const CanFrame &frame, uint32_t stam
     const auto observation = parameters::consume(q.bus, q.device, frame, now);
     if (observation.acknowledged) return ObservationResult::Acknowledged;
     if (!observation.valid) return ObservationResult::Invalid;
+    // ENCOS manual 10.5: gain endpoints are unsigned integers, angle/speed are
+    // signed hundredths and torque is signed tenths. Only matched read replies arrive here.
+    if (!active && next_range_query_ && observation.range_code == next_range_query_) {
+        const auto code = observation.range_code;
+        const double scale = code < 25 ? 1.0 : code == 27 ? 10.0 : 100.0;
+        const auto endpoint = [code, scale](uint16_t word) {
+            return (code < 25 || word < 32768 ? int(word) : int(word) - 65536) / scale;
+        };
+        const double lo = endpoint(observation.range_min), hi = endpoint(observation.range_max);
+        if (!(lo <= 0 && hi > 0) || (code < 25 && lo != 0)) return ObservationResult::Invalid;
+        double *ranges[] = {profile_.kp, profile_.kd, profile_.pos, profile_.vel, profile_.torque};
+        auto *range = ranges[code - 23];
+        // The compact feedback decoder on RK uses the catalogued position and velocity ranges.
+        if ((code == 25 || code == 26) && (range[0] != lo || range[1] != hi))
+            return ObservationResult::Invalid;
+        range[0] = lo;
+        range[1] = hi;
+        next_range_query_ = code == 27 ? 0 : code + 1;
+    }
 
     switch (observation.field) {
     case parameters::Field::Position:

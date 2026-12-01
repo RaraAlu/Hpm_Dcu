@@ -47,8 +47,8 @@ bool encode_mit(uint16_t can_id, const MitWireCommand &command, motor::CanFrame 
         return false;
 
     motor::CanFrame frame{can_id, 10, fd_brs, {0x11}};
-    put_be16(frame.data + 1, command.kp_deci);
-    put_be16(frame.data + 3, command.kd_deci);
+    put_be16(frame.data + 1, command.kp_raw);
+    put_be16(frame.data + 3, command.kd_raw);
     put_float(frame.data + 5, command.position_deg);
     put_float(frame.data + 9, command.velocity_rpm);
     put_be16(frame.data + 13, static_cast<uint16_t>(command.feedforward_raw));

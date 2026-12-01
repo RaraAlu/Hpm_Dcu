@@ -1,7 +1,6 @@
 #include "bjcx_driver.hpp"
 #include "bjcx_status.hpp"
 #include "bjcx_control.hpp"
-#include "motor_limits.hpp"
 
 namespace dcu::motor {
 namespace {
@@ -35,8 +34,19 @@ bool BjcxMotorDriver::configure(uint16_t can_id, uint16_t period_ms, uint16_t ti
 Result BjcxMotorDriver::encode(const Command &command, CanFrame &frame) const noexcept
 {
     if (!cyclic_mit_) return Result::Unsupported;
-    if (!is_zero_mit(command) || (command.control_bits & ~(Arm | StartMotion))) return Result::InvalidCommand;
+    if (command.mode != ControlMode::Impedance || command.reserved_flags || command.current_cA ||
+        command.current_limit_dA || (command.control_bits & ~(Arm | StartMotion))) return Result::InvalidCommand;
     bjcx::MitWireCommand wire{};
+    // 20260409 uses whole gains and whole N.m, unlike the 20260317 variant.
+    // Quantize toward zero so the wire command never exceeds the configured limit.
+    constexpr double pi = 3.14159265358979323846;
+    wire.position_deg = static_cast<float>(command.position_urad * (180.0 / (1e6 * pi)));
+    wire.velocity_rpm = static_cast<float>(command.velocity_urad_s * (30.0 / (1e6 * pi)));
+    wire.kp_raw = command.kp_centi / 100;
+    wire.kd_raw = command.kd_milli / 1000;
+    const auto raw = command.torque_mNm / 1000;
+    if (raw < INT16_MIN || raw > INT16_MAX) return Result::InvalidCommand;
+    wire.feedforward_raw = static_cast<int16_t>(raw);
     wire.counter = counter_;
     return bjcx::encode_mit(can_id_, wire, frame) ? Result::Ok : Result::InvalidCommand;
 }
@@ -52,9 +62,11 @@ bool BjcxMotorDriver::query_ready(uint32_t now) const
 bool BjcxMotorDriver::prepare_start(const Command &cmd, uint32_t now, Command &first)
 {
     CanFrame frame{};
-    if (!query_ready(now) || !within_magnitude(velocity_urad_s_, 20000) || encode(cmd, frame) != Result::Ok)
+    if (!query_ready(now) || encode(cmd, frame) != Result::Ok)
         return false;
     first = cmd;
+    if (cmd.kp_centi) first.position_urad = position_urad_;
+    first.velocity_urad_s = first.torque_mNm = 0;
     return true;
 }
 
@@ -104,7 +116,7 @@ bool BjcxMotorDriver::observe_status_reply(const CanFrame &frame, uint32_t stamp
     waiting_for_status_ = false;
     received_ms_ = stamp;
     valid_fields_ = sample.valid_fields;
-    if (valid_fields_ & Position) position = sample.position_urad;
+    if (valid_fields_ & Position) position = position_urad_ = sample.position_urad;
     if (valid_fields_ & Velocity) velocity = velocity_urad_s_ = sample.velocity_urad_s;
     return true;
 }

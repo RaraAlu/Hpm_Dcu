@@ -78,6 +78,8 @@ enum class Field : uint8_t { None,
                              Power };
 
 struct Observation {
+    uint8_t range_code{};
+    uint16_t range_min{}, range_max{};
     bool valid{};
     bool update_actual{};
     bool acknowledged{};
