@@ -19,8 +19,8 @@ namespace dcu::ethercat::pdo_layout {
 inline constexpr unsigned profile_count = 4, assignment_capacity = 44;
 inline constexpr uint16_t absent = UINT16_MAX;
 #ifdef MC_COMPACT_MIT_PDO
-inline constexpr unsigned motor_command_bytes = sizeof(mc_motor_command8_t), motor_feedback_bytes = sizeof(mc_motor_feedback8_t);
-static_assert(motor_command_bytes == 8 && motor_feedback_bytes == 8);
+inline constexpr unsigned motor_command_bytes = sizeof(mc_motor_target_t), motor_feedback_bytes = sizeof(mc_motor_feedback8_t);
+static_assert(motor_command_bytes == 16 && motor_feedback_bytes == 8);
 #else
 inline constexpr unsigned motor_command_bytes = sizeof(mc_axis_rx_t), motor_feedback_bytes = sizeof(mc_axis_tx_t);
 #endif

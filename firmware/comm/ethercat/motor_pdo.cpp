@@ -360,7 +360,7 @@ void decode_cycle(const void *image, app::gateway_application::OperatingMode mod
         b.InterfaceVersion == MC_INTERFACE_VERSION && !b.Reserved0 && !b.Reserved1 &&
         !b.Reserved2 && !b.Reserved3 && !b.Reserved4 && !(b.AxisEnableMask >> ENCOS_AXIS_COUNT)};
     command.active_devices = 0;
-    command.arm_requested = command.cyclic_mit_requested = command.zero_mit_requested = 0;
+    command.arm_requested = command.cyclic_mit_requested = 0;
     command.board.unmapped_device_requested = b.AxisEnableMask != 0;
     if (mode == app::gateway_application::OperatingMode::Raw) {
         for (unsigned c = 0; c < ENCOS_CHANNEL_COUNT; ++c)
@@ -382,10 +382,20 @@ void decode_cycle(const void *image, app::gateway_application::OperatingMode mod
             if (requested_slots & bit) command.active_devices |= 1U << slot.device;
             auto &cmd = command.devices[slot.device];
 #ifdef MC_COMPACT_MIT_PDO
-            if (!motor::unpack_zero_mit(load<motor::Feedback8>(image, slot.rx_offset),
-                                        dcu_production_profile()->devices[slot.device].protocol,
-                                        (b.AxisEnableMask & bit) != 0, cmd))
+            const auto target = load<mc_motor_target_t>(image, slot.rx_offset);
+            cmd = {};
+            if (b.AxisEnableMask & bit) {
+                cmd.mode = motor::ControlMode::Impedance;
+                cmd.control_bits = motor::Arm | motor::StartMotion;
+                cmd.position_urad = target.position_urad;
+                cmd.velocity_urad_s = target.velocity_urad_s;
+                cmd.torque_mNm = target.torque_mNm;
+                cmd.kp_centi = target.kp_centi;
+                cmd.kd_milli = target.kd_milli;
+            } else if (target.position_urad || target.velocity_urad_s || target.torque_mNm ||
+                       target.kp_centi || target.kd_milli) {
                 command.board.layout_valid = false;
+            }
 #else
             cmd = motor_axis_codec::command(load<mc_axis_rx_t>(image, slot.rx_offset));
 #endif
@@ -394,8 +404,6 @@ void decode_cycle(const void *image, app::gateway_application::OperatingMode mod
             command.arm_requested |= device_bit;
             if (!(cmd.control_bits & motor::StartMotion) || cmd.mode != motor::ControlMode::Impedance) continue;
             command.cyclic_mit_requested |= device_bit;
-            if (cmd.control_bits == (motor::Arm | motor::StartMotion) && motor::is_zero_mit(cmd))
-                command.zero_mit_requested |= device_bit;
         }
         command.board.unmapped_device_requested = (b.AxisEnableMask & ~publication.wire.command_axes) != 0;
         if (mode == app::gateway_application::OperatingMode::MotorWithRaw)

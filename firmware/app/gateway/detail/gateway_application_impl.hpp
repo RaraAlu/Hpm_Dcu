@@ -187,7 +187,7 @@ private:
         motor::ControlPreview controls[DCU_MOTOR_DEVICE_CAPACITY]{};
     } preview_{};
     struct CyclicFeedback {
-        uint32_t period_us{}, deadline_us{}, required{}, zero_commands{}, submitted{}, matched{};
+        uint32_t period_us{}, deadline_us{}, required{}, submitted{}, matched{};
         uint32_t buses{}, ambiguous{}, active{}, online{}, faults{};
         bool image_valid{};
         uint8_t queued[DCU_DEVICE_CAN_BUS_COUNT]{};

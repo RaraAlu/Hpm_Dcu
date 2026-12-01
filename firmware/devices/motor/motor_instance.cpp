@@ -46,15 +46,6 @@ bool MotorInstance::bind(unsigned device, const MotorConfiguration &configuratio
     driver_ = configure_motor_driver(device, configuration, frame_format);
     if (!driver_) return false;
     control_modes_ = driver_->capabilities().control_modes;
-    zero_pdo_only_ = requires_pdo_window() && !route_.position_min_urad && !route_.position_max_urad &&
-        !route_.velocity_limit_urad_s && !route_.torque_limit_mNm && route_.current_limit_dA;
-    if (zero_pdo_only_ && driver_->supports_preview()) {
-        Command zero{};
-        zero.mode = ControlMode::Impedance;
-        zero.control_bits = Arm | StartMotion;
-        zero_frame_counter_ = driver_->preview_counter();
-        zero_frame_valid_ = within_limits(zero, route_) && driver_->encode(zero, zero_frame_) == Result::Ok;
-    }
     return true;
 }
 
@@ -63,7 +54,6 @@ void MotorInstance::disable()
     stop(0);
     driver_ = nullptr;
     control_modes_ = 0;
-    zero_frame_valid_ = zero_pdo_only_ = false;
 }
 void MotorInstance::stop(uint16_t fault)
 {
@@ -133,18 +123,9 @@ void MotorInstance::abort_neutral_mit(uint16_t fault)
 }
 bool MotorInstance::preview_control(const Command &command, CanFrame &frame) const
 {
-    // A profile-bound wire template is not a command or a transmit permission.
-    if (zero_frame_valid_ && is_zero_pdo(command) && zero_frame_counter_ == driver_->preview_counter()) {
-        frame = zero_frame_;
-        return true;
-    }
     return driver_ && driver_->encode(command, frame) == Result::Ok;
 }
 
-bool MotorInstance::is_zero_pdo(const Command &cmd) const
-{
-    return zero_pdo_only() && cmd.control_bits == (Arm | StartMotion) && is_zero_mit(cmd);
-}
 
 bool MotorInstance::local_limits_ok() const
 {
@@ -156,7 +137,7 @@ bool MotorInstance::query_ready(uint32_t now) const
     return driver_ && driver_->query_ready(now) && local_limits_ok();
 }
 DCU_FAST_CODE bool MotorInstance::accept(const Command &intent, bool permit, uint32_t now, CanFrame *cyclic,
-                           const ControlPreview *preview, bool &used_preview)
+                           const ControlPreview *preview, bool &used_preview, unsigned period_ms)
 {
     const auto *command = &intent;
     auto *x = &state_;
@@ -186,29 +167,12 @@ DCU_FAST_CODE bool MotorInstance::accept(const Command &intent, bool permit, uin
                        same_command(preview->command, selected);
         return used_preview || preview_control(selected, *cyclic);
     };
-    // Exact zero on a zero-bounded production PDO never enters a position hold.
-    // Acquiring a motor sample is not necessary to encode or transmit it.
-    if (cyclic && is_zero_pdo(intent)) {
-        if (control_tx_id_ || !feedback_fault_free(*s) ||
-            !dcu_can_cyclic_controller_running(bus_) || (!zero_frame_valid_ && !within_limits(intent, route_)))
-            return false;
-        // Both exact-zero classifications cover every command field. Rebinding
-        // rebuilds the limits/template; the wire counter is always checked live.
-        const auto counter = driver_->preview_counter();
-        used_preview = preview && preview->destination == cyclic && preview->exact_zero_pdo && preview->counter == counter;
-        if (!used_preview) {
-            if (zero_frame_valid_ && zero_frame_counter_ == counter) *cyclic = zero_frame_;
-            else if (driver_->encode(intent, *cyclic) != Result::Ok) return false;
-        }
-        x->command = x->startup_command = intent;
-        x->active_ms = now;
-        x->phase = MotorPhase::StartupQueued;
-        x->new_feedback = false;
-        s->mode = intent.mode;
-        return true;
-    }
     if (x->phase == MotorPhase::Stopped || x->phase == MotorPhase::ReadyForArm) {
-        if (!configured() || x->phase != MotorPhase::ReadyForArm || (prev & Arm) || (command->control_bits & StartMotion))
+        // A selected cyclic MIT record is an explicit arm/start edge. Readiness,
+        // feedback freshness and the driver's entry checks still apply below.
+        const bool cyclic_start = cyclic && requires_pdo_window() && command->control_bits == (Arm | StartMotion);
+        if (!configured() || !local_limits_ok() || (!cyclic_start &&
+            (x->phase != MotorPhase::ReadyForArm || (prev & Arm) || (command->control_bits & StartMotion))))
             return false;
         x->phase = MotorPhase::QueryOnly;
     }
@@ -228,12 +192,26 @@ DCU_FAST_CODE bool MotorInstance::accept(const Command &intent, bool permit, uin
         s->status_word |= 1u << 8;
         return false;
     }
-    // A zero-effort start skips the position-hold entry; adding effort requires a fresh arm.
-    if (active() && (x->command.mode != command->mode ||
-        (impedance_without_effort(x->startup_command) && !impedance_without_effort(*command)))) {
+    if (active() && x->command.mode != command->mode) {
         stop(8);
         s->status_word |= 1u << 8;
         return false;
+    }
+    // When gains or feedforward first become active, enter from this motor's
+    // measured pose. A substituted first frame is not the previous user intent.
+    if (active() && impedance_without_effort(x->command) && !impedance_without_effort(*command)) {
+        const auto &sample = s->sample;
+        Command hold = intent;
+        if (hold.kp_centi) hold.position_urad = sample.position_urad;
+        hold.velocity_urad_s = hold.torque_mNm = 0;
+        constexpr unsigned fields = Position | Velocity | Current;
+        if (!running_cycle || !requires_pdo_window() || !period_ms || now - x->feedback_ms > period_ms ||
+            !local_limits_ok() || (sample.valid_fields & fields) != fields ||
+            !within_limits(hold, route_) || !pack(hold)) {
+            stop(8);
+            s->status_word |= 1u << 8;
+            return false;
+        }
     }
     if (!active()) {
         // Motion always requires a fresh edge and a driver-approved first command.
@@ -266,8 +244,7 @@ void MotorInstance::check_timeouts(uint32_t now, uint16_t feedback_timeout_ms)
 }
 void MotorInstance::check_startup(uint32_t now)
 {
-    if (state_.phase == MotorPhase::StartupQueued &&
-        !(is_zero_pdo(state_.startup_command) ? local_limits_ok() : query_ready(now)))
+    if (state_.phase == MotorPhase::StartupQueued && !query_ready(now))
         stop(8);
 }
 bool MotorInstance::encode_control(dcu_can_frame_t &frame) const

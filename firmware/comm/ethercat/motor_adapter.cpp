@@ -25,7 +25,7 @@ const dcu_production_profile_t *bound_profile;
 uint8_t device_slots[DCU_MOTOR_DEVICE_CAPACITY];
 mc_axis_rx_t *command_mirrors[DCU_MOTOR_DEVICE_CAPACITY];
 #ifdef MC_COMPACT_MIT_PDO
-mc_motor_command8_t *compact_commands[DCU_MOTOR_DEVICE_CAPACITY];
+mc_motor_target_t *compact_commands[DCU_MOTOR_DEVICE_CAPACITY];
 #endif
 unsigned device_count;
 uint32_t configured_slots;
@@ -45,7 +45,7 @@ bool bind_slots(const dcu_production_profile_t &profile)
         command_mirrors[i] = object<mc_axis_rx_t>(0x7200 + slots[i]);
         if (!command_mirrors[i]) return false;
 #ifdef MC_COMPACT_MIT_PDO
-        compact_commands[i] = object<mc_motor_command8_t>(0x7800 + slots[i]);
+        compact_commands[i] = object<mc_motor_target_t>(0x7800 + slots[i]);
         if (!compact_commands[i] || !object<mc_motor_feedback8_t>(0x6800 + slots[i])) return false;
 #endif
     }
@@ -208,12 +208,17 @@ DCU_FAST_CODE bool motor_control_process(uint32_t now_us)
         if (layout::active().command_axes & (1U << binding)) {
 #ifdef MC_COMPACT_MIT_PDO
             const auto offset = layout::input_offsets().motors[binding];
-            *compact_commands[device] = pdo::load<mc_motor_command8_t>(input.wire, offset);
+            *compact_commands[device] = pdo::load<mc_motor_target_t>(input.wire, offset);
             const auto &cmd = input.command.devices[device];
             auto &mirror = *command_mirrors[device];
             mirror = {};
             mirror.ControlWord = cmd.control_bits;
             mirror.Mode = static_cast<uint8_t>(cmd.mode);
+            mirror.TargetPosition = cmd.position_urad;
+            mirror.TargetVelocity = cmd.velocity_urad_s;
+            mirror.TargetTorque = cmd.torque_mNm;
+            mirror.Kp = cmd.kp_centi;
+            mirror.Kd = cmd.kd_milli;
 #else
             *command_mirrors[device] = pdo::axis(input.wire, binding);
 #endif

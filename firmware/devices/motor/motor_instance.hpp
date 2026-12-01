@@ -14,7 +14,6 @@ struct ControlPreview {
     Command command;
     const CanFrame *destination;
     uint8_t counter;
-    bool exact_zero_pdo;
 };
 
 struct MotorPublication {
@@ -32,7 +31,7 @@ public:
     void reset_session();
     // A cyclic caller supplies a destination and an optional preview for this axis and sequence.
     bool accept(const Command &command, bool permitted, uint32_t now_ms, CanFrame *cyclic,
-                const ControlPreview *preview, bool &used_preview);
+                const ControlPreview *preview, bool &used_preview, unsigned period_ms = 0);
     void check_timeouts(uint32_t now_ms, uint16_t feedback_timeout_ms);
     void check_startup(uint32_t now_ms);
     bool query_ready(uint32_t now_ms) const;
@@ -51,8 +50,6 @@ public:
     unsigned reply_bytes() const { return driver_->max_rx_bytes(); }
     bool cyclic_impedance() const { return driver_ && (driver_->capabilities().control_modes & mode_bit(ControlMode::Impedance)); }
     bool requires_pdo_window() const { return control_modes_ == mode_bit(ControlMode::Impedance); }
-    bool zero_pdo_only() const { return zero_pdo_only_; }
-    bool is_zero_pdo(const Command &) const;
     bool supports_legacy_queries() const { return driver_ && driver_->capabilities().legacy_parameter_queries; }
     bool supports_preview() const { return driver_ && driver_->supports_preview(); }
     uint8_t preview_counter() const { return driver_->preview_counter(); }
@@ -93,9 +90,6 @@ private:
     dcu_can_tx_id_t control_tx_id_{};
     Routing route_{};
     uint32_t control_modes_{};
-    bool zero_pdo_only_{}, zero_frame_valid_{};
-    uint8_t zero_frame_counter_{};
-    CanFrame zero_frame_{};
     MotorSessionDriver *driver_{};
     unsigned bus_{};
 };
