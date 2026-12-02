@@ -207,9 +207,12 @@ def target_operation(args):
     if backup_before_reset and not flashing:
         raise ValueError("--backup-before-reset requires --flash-first with debug-server")
     board = require_target(args)
-    if not args.skip_build:
+    archive = getattr(args, "archived_image", None)
+    if archive and not re.fullmatch(r"[0-9a-f]{64}", archive[1]):
+        raise ValueError("The archived image requires its full expected SHA-256")
+    if not archive and not args.skip_build:
         build(args.preset)
-    image = elf_path(args.preset)
+    image = Path(archive[0]).resolve() if archive else elf_path(args.preset)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     directory = ROOT / "artifacts/target" / stamp
     directory.mkdir(parents=True)
@@ -217,6 +220,8 @@ def target_operation(args):
     snapshot = directory / "image.elf"
     shutil.copyfile(image, snapshot)
     report = inspect_image(snapshot, board["flash_size_bytes"], board["flash_sector_size_bytes"])
+    if archive and report["sha256"] != archive[1]:
+        raise ValueError("Archived image SHA-256 mismatch; target has not been opened")
     report["source_elf"] = str(image)
     backup = directory / "retained-eeprom.bin"
     script = directory / "transaction.cfg"
@@ -254,6 +259,9 @@ def main(argv=None):
             command.add_argument("--board", type=Path, default=ROOT / "scripts/cfg/board.local.json")
             command.add_argument("--confirm-target", default=os.environ.get("DCU_TARGET_CONFIRM", ""))
             command.add_argument("--skip-build", action="store_true")
+            if action == "flash":
+                command.add_argument("--archived-image", nargs=2, metavar=("ELF", "SHA256"),
+                                     help="Program a hash-pinned archived ELF instead of building a new image")
             if action in ("flash", "debug-server"):
                 command.add_argument("--backup-before-reset", action="store_true",
                                      help="Halt and back up retained data before the first reset")
