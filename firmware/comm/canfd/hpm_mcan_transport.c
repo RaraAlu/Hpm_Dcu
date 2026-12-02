@@ -109,8 +109,8 @@ static struct {
     unsigned owner;
     dcu_can_frame_t frame;
 } s_preload[DCU_CAN_BUS_COUNT];
-/* First observed protocol error per active bus/boot, read by JTAG with the target halted. */
-static volatile canfd_first_fault_t s_first_fault[DCU_CAN_BUS_COUNT];
+/* SBA reads bypass the CPU D-cache. Publish valid last so a live reader can trust the snapshot. */
+static volatile canfd_first_fault_t s_first_fault[DCU_CAN_BUS_COUNT] __attribute__((section(".noncacheable.bss")));
 static const uint32_t s_protocol_errors =
     MCAN_INT_PROTOCOL_ERR_IN_ARB_PHASE | MCAN_INT_PROTOCOL_ERR_IN_DATA_PHASE;
 static atomic_uint s_led_pending;
