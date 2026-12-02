@@ -82,7 +82,10 @@ MotorSessionDriver *configure_motor_driver(unsigned device, const MotorConfigura
     auto &driver = encos_drivers[device];
     if (config.motion_parameters_pending) driver.configure_queries(config.route);
     else if (!config.encos.timeout_ms) {
-        if (!driver.configure_impedance(config.route, *encos_config::find_model(config.type))) return nullptr;
+        const auto &p = config.encos.profile;
+        if (p.kp[0] != 0 || p.kd[0] != 0 ||
+            !driver.configure_impedance(config.route, *encos_config::find_model(config.type), p.kp[1], p.kd[1]))
+            return nullptr;
     }
     else if (!driver.configure(config.route, config.encos, format,
                                encos_config::find_model(config.type)->centered_mit_zero)) return nullptr;

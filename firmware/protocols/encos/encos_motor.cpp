@@ -26,6 +26,15 @@ static bool quantize(double x, const double r[2], unsigned bits, uint32_t *v)
     *v=(uint32_t)((x-r[0])*((1u<<bits)-1)/(r[1]-r[0])); return true;
 }
 static double decode(uint32_t v,const double r[2],unsigned bits) { return r[0]+v*(r[1]-r[0])/((1u<<bits)-1); }
+static bool quantize_gain(double x, const double range[2], unsigned bits, uint32_t *value)
+{
+    // The model certifies the zero endpoint even when the adjustable maximum is unknown.
+    if (range[0] == 0 && range[1] == 0 && x == 0) {
+        *value = 0;
+        return true;
+    }
+    return quantize(x, range, bits, value);
+}
 namespace dcu::encos {
 namespace {
 constexpr uint64_t mit_word(uint32_t kp, uint32_t kd, uint32_t pos, uint32_t vel, uint32_t torque)
@@ -121,7 +130,7 @@ bool encode_motion(const motor::Command &c, const motor::Routing &r,
     }
     case ControlMode::Impedance: {
         uint32_t kp, kd, x, v, t;
-        if (!quantize(c.kp_centi / 100., p.kp, 12, &kp) || !quantize(c.kd_milli / 1000., p.kd, 9, &kd) ||
+        if (!quantize_gain(c.kp_centi / 100., p.kp, 12, &kp) || !quantize_gain(c.kd_milli / 1000., p.kd, 9, &kd) ||
             !quantize(pos, p.pos, 16, &x) || !quantize(vel, p.vel, 12, &v) ||
             !quantize(c.torque_mNm / 1000., p.torque, 12, &t))
             return false;

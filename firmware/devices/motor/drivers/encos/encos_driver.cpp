@@ -10,8 +10,7 @@ void EncosMotorDriver::configure_queries(const Routing &route) noexcept
 {
     // Parameter replies carry physical values; MIT frames require a verified model encoding.
     configured_ = false;
-    read_mit_ranges_ = false;
-    next_range_query_ = 0;
+    ++profile_generation_;
     centered_mit_zero_ = false;
     route_ = route;
     profile_ = {};
@@ -34,20 +33,26 @@ bool EncosMotorDriver::validate(const Routing &r, const encos_settings_t &settin
         settings.frame_format == format && format <= 1 && settings.timeout_ms && settings.timeout_ms <= 500;
 }
 
-bool EncosMotorDriver::configure_impedance(const Routing &route, const encos_config::Model &model) noexcept
+bool EncosMotorDriver::configure_impedance(const Routing &route, const encos_config::Model &model,
+                                          double kp_max, double kd_max) noexcept
 {
     configure_queries(route);
-    if (!model.mit.verified() || !model.ack1.known() || route.can_id < 1 || route.can_id > 8 ||
-        !route.current_limit_dA || route.current_limit_dA > model.ack1.current_A * 10)
+    if (!model.mit.verified() || !model.ack1.known() || !model.centered_mit_zero || route.can_id < 1 || route.can_id > 8 ||
+        !route.current_limit_dA || route.current_limit_dA > model.ack1.current_A * 10 ||
+        !(kp_max >= 0 && kp_max <= UINT16_MAX && kd_max >= 0 && kd_max <= UINT16_MAX))
         return false;
     const auto &a = model.ack1;
+    profile_.kp[1] = kp_max;
+    profile_.kd[1] = kd_max;
     profile_.pos[0] = -(profile_.pos[1] = a.position_rad);
     profile_.vel[0] = -(profile_.vel[1] = a.velocity_rad_s);
     profile_.current[0] = -(profile_.current[1] = a.current_A);
+    profile_.torque[0] = -(profile_.torque[1] = model.mit.max_torque_Nm);
+    profile_.kt = model.mit.torque_constant_Nm_per_A;
     capabilities_.control_modes = mode_bit(ControlMode::Impedance);
-    capabilities_.feedback_fields |= MotorTemperature | MosTemperature;
-    read_mit_ranges_ = configured_ = true;
-    next_range_query_ = 23;
+    capabilities_.feedback_fields |= MotorTemperature | MosTemperature | Torque;
+    capabilities_.torque_constant_Nm_A = profile_.kt;
+    configured_ = true;
     return true;
 }
 
@@ -55,8 +60,7 @@ bool EncosMotorDriver::configure(const Routing &route, const encos_settings_t &s
                                  uint8_t format, bool centered_mit_zero) noexcept
 {
     configured_ = false;
-    read_mit_ranges_ = false;
-    next_range_query_ = 0;
+    ++profile_generation_;
     capabilities_ = {};
     if (!validate(route, settings, format))
         return false;
@@ -82,7 +86,7 @@ Result EncosMotorDriver::encode(const Command &command, CanFrame &frame) const n
         return Result::NotConfigured;
     if (centered_mit_zero_ && is_zero_mit(command))
         return encos::encode_centered_zero(command, route_, frame) ? Result::Ok : Result::InvalidCommand;
-    if (read_mit_ranges_ && (next_range_query_ || command.mode != ControlMode::Impedance))
+    if (capabilities_.control_modes == mode_bit(ControlMode::Impedance) && command.mode != ControlMode::Impedance)
         return Result::InvalidCommand;
     return encos::encode_motion(command, route_, profile_, frame) ? Result::Ok : Result::InvalidCommand;
 }

@@ -581,7 +581,7 @@ bool GatewayApplication::initialize(const Configuration &configuration, const Cy
         if (devices_[a].cyclic_impedance() && channel && channel->timestamp_eof)
             timestamped_motors_ |= 1U << a;
         if (device.neutral_mit_only) neutral_run_.limit[a] = device.neutral_mit_frame_limit;
-        else readiness_devices_ |= 1U << a;
+        else if (!devices_[a].requires_pdo_window()) readiness_devices_ |= 1U << a;
         ++device_count_;
     }
     observer_ = observer;
@@ -621,7 +621,7 @@ bool GatewayApplication::commit_topology(const dcu_production_profile_t &catalog
             return false;
         }
         bind_device_route(a, d.bus, d.can_id);
-        if (!d.neutral_mit_only) readiness_devices_ |= 1U << a;
+        if (!d.neutral_mit_only && !devices_[a].requires_pdo_window()) readiness_devices_ |= 1U << a;
         if (devices_[a].cyclic_impedance() && dcu_can_channel_config(d.bus)->timestamp_eof)
             timestamped_motors_ |= 1U << a;
     }
@@ -773,11 +773,12 @@ DCU_FAST_CODE void GatewayApplication::submit_cyclic_batches(unsigned buses, uin
         scheduler.refill(now);
         if (!dcu_can_tx_serial_ready(c)) continue;
         unsigned count = 0, total_cost = 0;
+        const bool external_busy = transactions_.external_service_busy(c);
         for (unsigned queued = cyclic_.queued[c]; queued; queued &= queued - 1U) {
             const unsigned bus_device_index = __builtin_ctz(queued);
             const unsigned a = devices_on_bus_[c][bus_device_index];
             if (!devices_[a].active()) { cyclic_.queued[c] &= ~(1U << bus_device_index); continue; }
-            if (transactions_.busy(c, a)) {
+            if (devices_[a].requires_pdo_window() ? external_busy : transactions_.busy(c, a)) {
                 count = 0;
                 break;
             }
@@ -1030,6 +1031,7 @@ void GatewayApplication::process_bus(unsigned c, uint32_t now, uint32_t now_us)
         transactions_.submit_queued(c, schedule_[c], controls, fd, now, now_us);
     const bool preparing = startup_.may_probe();
     const Owner owner = state_.owner;
+    // PDO-only motors get their first feedback from the selected cyclic frame, not an idle poll.
     const uint32_t query_devices = routes_[c].members & readiness_devices_;
     if (query_devices && !(cyclic_.buses & (1U << c)) && (preparing || (startup_.running() && owner == OWNER_PDO)) &&
         state_.channels[c].role != 0) {

@@ -15,10 +15,12 @@ public:
     bool configure(const Routing &, const encos_settings_t &,
                    uint8_t frame_format, bool centered_mit_zero = false) noexcept;
     void configure_queries(const Routing &route) noexcept;
-    bool configure_impedance(const Routing &route, const encos_config::Model &model) noexcept;
+    bool configure_impedance(const Routing &route, const encos_config::Model &model,
+                             double kp_max = 0, double kd_max = 0) noexcept;
     const Capabilities &capabilities() const noexcept override { return capabilities_; }
     Result encode(const Command &, CanFrame &) const noexcept override;
     bool supports_preview() const override { return true; }
+    uint8_t preview_counter() const override { return profile_generation_; }
     Result decode(const CanFrame &, Feedback &) const noexcept override;
     void bind_session(unsigned device, unsigned bus, uint8_t format, uint16_t power_period_ms) noexcept;
     bool query_ready(uint32_t now_ms) const override;
@@ -37,8 +39,7 @@ private:
     detail::EncosSessionState queries_{};
     bool configured_{};
     bool centered_mit_zero_{};
-    bool read_mit_ranges_{};
-    uint8_t next_range_query_{};
+    uint8_t profile_generation_{};
 };
 
 }

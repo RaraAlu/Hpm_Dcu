@@ -167,11 +167,11 @@ DCU_FAST_CODE bool MotorInstance::accept(const Command &intent, bool permit, uin
                        same_command(preview->command, selected);
         return used_preview || preview_control(selected, *cyclic);
     };
+    const bool pdo_start = cyclic && requires_pdo_window() && command->control_bits == (Arm | StartMotion);
+    if (pdo_start && (control_tx_id_ || !feedback_fault_free(*s) || !dcu_can_cyclic_controller_running(bus_)))
+        return false;
     if (x->phase == MotorPhase::Stopped || x->phase == MotorPhase::ReadyForArm) {
-        // A selected cyclic MIT record is an explicit arm/start edge. Readiness,
-        // feedback freshness and the driver's entry checks still apply below.
-        const bool cyclic_start = cyclic && requires_pdo_window() && command->control_bits == (Arm | StartMotion);
-        if (!configured() || !local_limits_ok() || (!cyclic_start &&
+        if (!configured() || !local_limits_ok() || (!pdo_start &&
             (x->phase != MotorPhase::ReadyForArm || (prev & Arm) || (command->control_bits & StartMotion))))
             return false;
         x->phase = MotorPhase::QueryOnly;
@@ -186,8 +186,10 @@ DCU_FAST_CODE bool MotorInstance::accept(const Command &intent, bool permit, uin
     }
     CanFrame scratch;
     const bool running_cycle = cyclic && x->phase == MotorPhase::Running;
+    const bool acquire_feedback = pdo_start && !active() && impedance_without_effort(intent);
+    const bool pack_intent = running_cycle || acquire_feedback;
     if (!configured() || !within_limits(intent, route_) ||
-        !(running_cycle ? pack(intent) : preview_control(intent, scratch))) {
+        !(pack_intent ? pack(intent) : preview_control(intent, scratch))) {
         stop(configured() ? 2 : 1);
         s->status_word |= 1u << 8;
         return false;
@@ -214,8 +216,11 @@ DCU_FAST_CODE bool MotorInstance::accept(const Command &intent, bool permit, uin
         }
     }
     if (!active()) {
-        // Motion always requires a fresh edge and a driver-approved first command.
-        if ((prev & StartMotion) || !query_ready(now) ||
+        if (pdo_start) {
+            // The first cyclic reply supplies the sample for a later transition to effort.
+            if (!acquire_feedback) return false;
+            x->startup_command = intent;
+        } else if ((prev & StartMotion) || !query_ready(now) ||
             !driver_->prepare_start(*command, now, x->startup_command) || !within_limits(x->startup_command, route_))
             return false;
         x->active_ms = now;
@@ -227,7 +232,7 @@ DCU_FAST_CODE bool MotorInstance::accept(const Command &intent, bool permit, uin
     s->mode = x->phase == MotorPhase::Running ? command->mode : x->startup_command.mode;
     s->status_word &= ~(1u << 8);
     // Before Running, the driver may have substituted a position hold for the intent.
-    if (cyclic && !running_cycle && !pack(x->startup_command)) {
+    if (cyclic && !pack_intent && !pack(x->startup_command)) {
         stop(2);
         return false;
     }
@@ -244,7 +249,8 @@ void MotorInstance::check_timeouts(uint32_t now, uint16_t feedback_timeout_ms)
 }
 void MotorInstance::check_startup(uint32_t now)
 {
-    if (state_.phase == MotorPhase::StartupQueued && !query_ready(now))
+    if (state_.phase == MotorPhase::StartupQueued &&
+        !(requires_pdo_window() ? local_limits_ok() : query_ready(now)))
         stop(8);
 }
 bool MotorInstance::encode_control(dcu_can_frame_t &frame) const
