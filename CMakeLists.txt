@@ -41,7 +41,8 @@ find_package(hpm-sdk REQUIRED HINTS $ENV{HPM_SDK_BASE})
 project(dcu LANGUAGES C CXX ASM)
 
 sdk_compile_definitions(-DUSE_SYSCALL_INTERRUPT_PRIORITY=1)
-sdk_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>"
+sdk_compile_options("$<$<CONFIG:Release>:-g>"
+                    "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>"
                     "$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>")
 set_property(TARGET ${APP_ELF_NAME} PROPERTY LINKER_LANGUAGE CXX)
 

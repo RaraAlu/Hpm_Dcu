@@ -91,8 +91,8 @@ python3 scripts/dcu.py bootstrap
 - `Ctrl+Shift+B`：默认执行 `DCU: Build Debug`。
 - 任务菜单提供 Release、工具检查、烧录和校验入口。
 - CMake Tools 使用 Presets；C/C++ 索引已从 ROS2/x86 旧配置切换到交叉工具链和编译数据库，其他扩展的 ROS2/Python 辅助设置不作为固件构建来源。
-- F5 提供两个独立入口：校验已有 Flash 后调试，或先备份/烧录再调试。
-- 两个调试入口都属于**复位后调试**，不是无扰动附加；使用 `stopAtConnect=true` 配合 `launchCompleteCommand=None` 保持连接后暂停，单设后者不够。
+- 板上运行生产固件时，按 `Ctrl+Shift+D` 选择 **DCU: 生产 Release 调试（校验，不烧录）**。此入口构建带源码符号的 `hpm-release`，用同一镜像校验 Flash。板上已烧录 Debug 时选 `DCU: Reset Debug`；只有明确要写入 Debug 固件时才选 `DCU: Flash + Reset Debug`。
+- 所有入口都属于**复位后调试**，不是无扰动附加；先隔离动力，再确认启动。使用 `stopAtConnect=true` 配合 `launchCompleteCommand=None` 保持连接后暂停。
 - 硬件断点启用，加载符号并连接目标后预设 `main` 断点；手动继续可停到 `main`。目前已验证单个硬件断点，未验收全部断点资源。
 - 预设 GDB 断点使用 `unknownBreakpointHandling=stop` 按普通断点暂停。否则 C/C++ 默认可能把 `Hit breakpoint ...` 显示为“出现异常”；这个标签不代表固件崩溃，也不应通过关闭所有异常断点来处理。
 

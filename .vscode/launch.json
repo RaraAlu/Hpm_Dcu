@@ -2,6 +2,28 @@
   "version": "0.2.0",
   "configurations": [
     {
+      "name": "DCU: 生产 Release 调试（校验，不烧录）",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/build/hpm-release/output/dcu.elf",
+      "cwd": "${workspaceFolder}",
+      "MIMode": "gdb",
+      "miDebuggerPath": "${workspaceFolder}/scripts/gdb.sh",
+      "miDebuggerServerAddress": "127.0.0.1:3333",
+      "debugServerPath": "/usr/bin/python3",
+      "debugServerArgs": "\"${workspaceFolder}/scripts/dcu.py\" debug-server --preset hpm-release --skip-build --confirm-target \"${input:targetConfirmation}\"",
+      "serverStarted": "DCU_DEBUG_READY",
+      "filterStdout": true,
+      "filterStderr": true,
+      "serverLaunchTimeout": 90000,
+      "preLaunchTask": "DCU: Build Release",
+      "launchCompleteCommand": "None",
+      "stopAtConnect": true,
+      "hardwareBreakpoints": {"require": true},
+      "unknownBreakpointHandling": "stop",
+      "postRemoteConnectCommands": [{"text": "hbreak main", "description": "Set a hardware breakpoint after symbols and target are ready"}]
+    },
+    {
       "name": "DCU: Reset Debug (verify existing Flash, no programming)",
       "type": "cppdbg",
       "request": "launch",
