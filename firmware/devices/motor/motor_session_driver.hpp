@@ -14,6 +14,7 @@ struct QuerySample {
 };
 
 enum class ObservationResult : uint8_t { Invalid, Acknowledged, Valid };
+enum class ControlEnable : uint8_t { NotNeeded, Request, AwaitingReply };
 
 struct StatusPoll {
     CanFrame frame{};
@@ -26,6 +27,11 @@ struct StatusPoll {
 class MotorSessionDriver : public MotorDriver {
 public:
     virtual void control_submitted() {}
+    virtual ControlEnable prepare_control_enable(const Command &, CanFrame &) const { return ControlEnable::NotNeeded; }
+    virtual void control_enable_submitted() {}
+    virtual bool accept_control_enable_reply(const CanFrame &) { return false; }
+    virtual void end_control_session() {}
+    virtual bool allow_idle_probe(uint32_t) { return true; }
     virtual bool supports_preview() const { return false; }
     virtual uint8_t preview_counter() const { return 0; }
     virtual bool query_ready(uint32_t now_ms) const = 0;

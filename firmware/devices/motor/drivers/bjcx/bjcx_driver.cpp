@@ -1,10 +1,13 @@
 #include "bjcx_driver.hpp"
 #include "bjcx_status.hpp"
 #include "bjcx_control.hpp"
+#include "motor_limits.hpp"
+#include "realtime_port.h"
 
 namespace dcu::motor {
 namespace {
 constexpr uint32_t status_fields = Position | Velocity | Current | MotorTemperature | MosTemperature;
+constexpr uint32_t stop_quiet_ms = 110; // CiH408 specifies a 100 ms receive watchdog.
 }
 
 bool BjcxMotorDriver::validate(uint16_t can_id, uint16_t period_ms, uint16_t timeout_ms, bool neutral_mit) noexcept
@@ -24,11 +27,45 @@ bool BjcxMotorDriver::configure(uint16_t can_id, uint16_t period_ms, uint16_t ti
     neutral_mit_ = neutral_mit;
     cyclic_mit_ = cyclic_mit;
     counter_ = 0;
+    enable_ = Enable::Disabled;
     requested_ = received_ = waiting_for_status_ = ambiguous_status_ = false;
     valid_fields_ = 0;
     capabilities_.feedback_fields = status_fields;
     capabilities_.control_modes = cyclic_mit ? mode_bit(ControlMode::Impedance) : 0;
     return true;
+}
+
+ControlEnable BjcxMotorDriver::prepare_control_enable(const Command &command, CanFrame &frame) const
+{
+    if (enable_ == Enable::AwaitingReply) return ControlEnable::AwaitingReply;
+    if (!cyclic_mit_ || enable_ == Enable::Enabled || command.mode != ControlMode::Impedance ||
+        impedance_without_effort(command))
+        return ControlEnable::NotNeeded;
+    // configure() has already validated the joint ID.
+    bjcx::encode_enable(can_id_, true, frame);
+    return ControlEnable::Request;
+}
+
+bool BjcxMotorDriver::accept_control_enable_reply(const CanFrame &frame)
+{
+    if (enable_ != Enable::AwaitingReply || !bjcx::matches_enable_reply(can_id_, true, frame)) return false;
+    enable_ = Enable::Enabled;
+    return true;
+}
+
+void BjcxMotorDriver::end_control_session()
+{
+    if (enable_ == Enable::Disabled) return;
+    enable_ = Enable::Disabled;
+    stopped_ms_ = dcu_time_now_ms();
+    stop_quiet_ = true;
+}
+
+bool BjcxMotorDriver::allow_idle_probe(uint32_t now)
+{
+    // An idle MIT probe must not keep a previously enabled drive's CAN watchdog alive.
+    if (stop_quiet_ && now - stopped_ms_ >= stop_quiet_ms) stop_quiet_ = false;
+    return !stop_quiet_;
 }
 
 Result BjcxMotorDriver::encode(const Command &command, CanFrame &frame) const noexcept
@@ -79,7 +116,8 @@ bool BjcxMotorDriver::encode_neutral_mit(CanFrame &frame, uint8_t counter) const
 
 bool BjcxMotorDriver::prepare_status_poll(uint32_t now, StatusPoll &poll) const
 {
-    if (!can_id_ || neutral_mit_ || (requested_ && now - requested_ms_ < period_ms_)) return false;
+    if (!can_id_ || neutral_mit_ || (stop_quiet_ && now - stopped_ms_ < stop_quiet_ms) ||
+        (requested_ && now - requested_ms_ < period_ms_)) return false;
     poll = {bjcx::status_request(can_id_), timeout_ms_, bjcx::status_reply_bytes};
     return true;
 }

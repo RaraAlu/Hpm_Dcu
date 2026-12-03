@@ -213,12 +213,13 @@ private:
         motor::ControlPreview controls[DCU_MOTOR_DEVICE_CAPACITY]{};
     } preview_{};
     struct CyclicFeedback {
-        uint32_t period_us{}, deadline_us{}, required{}, submitted{}, matched{};
+        uint32_t period_us{}, deadline_us{}, required{}, submitted{}, matched{}, enabling{};
         uint32_t buses{}, ambiguous{}, active{}, online{}, faults{};
         bool image_valid{};
         uint8_t queued[DCU_DEVICE_CAN_BUS_COUNT]{};
         uint8_t prepacked[DCU_DEVICE_CAN_BUS_COUNT]{};
         dcu_can_frame_t frames[DCU_MOTOR_DEVICE_CAPACITY]{};
+        dcu_can_frame_t enable_frames[DCU_MOTOR_DEVICE_CAPACITY]{};
         dcu_can_eof_t tx_eof[DCU_MOTOR_DEVICE_CAPACITY]{};
     } cyclic_{};
     struct NeutralRun {

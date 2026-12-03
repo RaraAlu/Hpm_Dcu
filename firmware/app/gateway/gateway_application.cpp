@@ -133,7 +133,7 @@ bool GatewayApplication::command_permitted(uint32_t now) const
 void GatewayApplication::stop_all(uint16_t fault)
 {
     preview_.mask = 0;
-    cyclic_.required = cyclic_.submitted = cyclic_.matched = 0;
+    cyclic_.required = cyclic_.submitted = cyclic_.matched = cyclic_.enabling = 0;
     cyclic_.image_valid = false;
     cyclic_.buses = 0;
     stop_neutral_run(fault != 0);
@@ -170,7 +170,7 @@ void GatewayApplication::set_cyclic_feedback_window(uint32_t period_us, uint32_t
     for (auto &device_mask : cyclic_.prepacked) device_mask = 0;
     cyclic_.period_us = period_us;
     cyclic_.deadline_us = deadline_us;
-    cyclic_.required = cyclic_.submitted = cyclic_.matched = 0;
+    cyclic_.required = cyclic_.submitted = cyclic_.matched = cyclic_.enabling = 0;
     cyclic_.active = cyclic_.online = cyclic_.faults = cyclic_.ambiguous = 0;
     cyclic_.image_valid = true;
     cyclic_.buses = 0;
@@ -753,6 +753,16 @@ DCU_FAST_CODE bool GatewayApplication::consume_feedback(unsigned c, const dcu_ca
             const auto tx = cyclic_.tx_eof[index];
             const uint32_t delta = stamp.eof.tick - tx.tick;
             const bool after_tx = tx.valid && stamp.eof.valid && delta && delta < 0x80000000U;
+            const uint32_t lead_us = cyclic_.deadline_us - stamp.eof.us;
+            if (cyclic_.enabling & bit) {
+                if (after_tx && lead_us && lead_us <= cyclic_.period_us &&
+                    device.accept_control_enable_reply(frame)) {
+                    cyclic_.enabling &= ~bit;
+                    cyclic_.tx_eof[index] = {};
+                    return true;
+                }
+                return transactions_.consume_reply(c, index, device, frame, bytes, stamp, now, now_us);
+            }
             // A pending untagged status reply before our TX EOF is distinguishable.
             // After EOF the two replies may be reversed; neither proves which sample was ours.
             if (device.poll_can_alias_control_reply()) {
@@ -762,8 +772,8 @@ DCU_FAST_CODE bool GatewayApplication::consume_feedback(unsigned c, const dcu_ca
             if (cyclic_.ambiguous & bit) return false;
             if (!after_tx && transactions_.busy(c, index))
                 return transactions_.consume_reply(c, index, device, frame, bytes, stamp, now, now_us);
-            const uint32_t lead_us = cyclic_.deadline_us - stamp.eof.us;
-            if ((cyclic_.matched & bit) || !after_tx || !lead_us || lead_us > cyclic_.period_us) return false;
+            if (!(cyclic_.submitted & bit) || (cyclic_.matched & bit) || !after_tx ||
+                !lead_us || lead_us > cyclic_.period_us) return false;
             const auto before = device.cyclic_feedback_count();
 #if defined(CONFIG_CAN_BATCH_SAMPLE)
             auto &sample = s_batch_sample[index];
@@ -841,9 +851,10 @@ DCU_FAST_CODE void GatewayApplication::collect_tx_events(unsigned c, unsigned bu
                 break;
             }
             if (!devices_[a].finish_tx(event)) continue;
-            if ((cyclic_.submitted & (1U << a)) && event.status == DCU_CAN_TX_COMPLETED) {
+            if (((cyclic_.submitted | cyclic_.enabling) & (1U << a)) && event.status == DCU_CAN_TX_COMPLETED) {
                 cyclic_.tx_eof[a] = event.eof;
-                if (event.eof.valid) DCU_BATCH_SAMPLE(a, tx_eof_us = event.eof.us);
+                if (event.eof.valid && (cyclic_.submitted & (1U << a)))
+                    DCU_BATCH_SAMPLE(a, tx_eof_us = event.eof.us);
             }
             if (a == until_axis) return;
             break;
@@ -880,19 +891,21 @@ DCU_FAST_CODE void GatewayApplication::submit_cyclic_batches(unsigned buses, uin
     dcu_can_batch_item_t items[DCU_DEVICE_CAN_BUS_COUNT][DCU_MOTOR_DEVICES_PER_BUS];
     unsigned costs[DCU_DEVICE_CAN_BUS_COUNT][DCU_MOTOR_DEVICES_PER_BUS];
     dcu_can_bus_batch_t batches[DCU_DEVICE_CAN_BUS_COUNT]{};
+    unsigned enabling[DCU_DEVICE_CAN_BUS_COUNT]{};
     unsigned ready = 0;
     for (unsigned mask = buses; mask; mask &= mask - 1U) {
         const unsigned c = __builtin_ctz(mask);
         auto &scheduler = schedule_[c];
         scheduler.refill(now);
-        if (!dcu_can_tx_serial_ready(c)) continue;
+        if ((cyclic_.enabling & routes_[c].members) || !dcu_can_tx_serial_ready(c)) continue;
         unsigned count = 0, total_cost = 0;
         const bool external_busy = transactions_.external_service_busy(c);
         for (unsigned queued = cyclic_.queued[c]; queued; queued &= queued - 1U) {
             const unsigned bus_device_index = __builtin_ctz(queued);
             const unsigned a = devices_on_bus_[c][bus_device_index];
-            if (!devices_[a].active()) { cyclic_.queued[c] &= ~(1U << bus_device_index); continue; }
-            if (devices_[a].requires_pdo_window() ? external_busy : transactions_.busy(c, a)) {
+            auto &device = devices_[a];
+            if (!device.active()) { cyclic_.queued[c] &= ~(1U << bus_device_index); continue; }
+            if (device.requires_pdo_window() ? external_busy : transactions_.busy(c, a)) {
                 count = 0;
                 break;
             }
@@ -901,15 +914,29 @@ DCU_FAST_CODE void GatewayApplication::submit_cyclic_batches(unsigned buses, uin
                 costs[c][count] = preview_.wire_cost[a];
             } else {
                 const unsigned bytes = dcu_can_dlc_to_bytes(cyclic_.frames[a].dlc, fd);
-                costs[c][count] = frame_us(c, bytes) + frame_us(c, devices_[a].reply_bytes());
+                costs[c][count] = frame_us(c, bytes) + frame_us(c, device.reply_bytes());
             }
             total_cost += costs[c][count];
-            items[c][count++] = {bus_device_index, &cyclic_.frames[a]};
+            auto &enable_frame = cyclic_.enable_frames[a];
+            const auto enable = device.prepare_control_enable(enable_frame);
+            if (enable == motor::ControlEnable::AwaitingReply) {
+                count = 0;
+                break;
+            }
+            if (enable == motor::ControlEnable::Request) {
+                // Budget both exchanges; only the enable is submitted in this batch for this axis.
+                costs[c][count] = 2U * frame_us(c, enable_frame.dlc);
+                total_cost += costs[c][count];
+                enabling[c] |= 1U << bus_device_index;
+                items[c][count++] = {bus_device_index, &enable_frame};
+            } else {
+                items[c][count++] = {bus_device_index, &cyclic_.frames[a]};
+            }
         }
         if (count && scheduler.can_afford(total_cost)) {
             batches[c].items = items[c];
             batches[c].count = count;
-            batches[c].head_prepacked = cyclic_.prepacked[c] & (1U << items[c][0].owner);
+            batches[c].head_prepacked = (cyclic_.prepacked[c] & ~enabling[c]) & (1U << items[c][0].owner);
             batches[c].sequence = state_.last_cycle;
             ready |= 1U << c;
         }
@@ -931,6 +958,13 @@ DCU_FAST_CODE void GatewayApplication::submit_cyclic_batches(unsigned buses, uin
             const unsigned a = devices_on_bus_[c][bus_device_index];
             auto &device = devices_[a];
             if (batch.first_id) {
+                if (enabling[c] & (1U << bus_device_index)) {
+                    schedule_[c].charge(costs[c][i]);
+                    device.control_enable_submitted(batch.first_id + i);
+                    cyclic_.enabling |= 1U << a;
+                    cyclic_.queued[c] |= 1U << bus_device_index;
+                    continue;
+                }
                 DCU_BATCH_SAMPLE(a, queued_us = batch.submit_us);
                 // Bit 0: driver preview. Bit 1: this TX actually reused dedicated message RAM.
                 if (!i && batch.head_reused_ram) DCU_BATCH_SAMPLE(a, preview |= 2U);
@@ -982,7 +1016,7 @@ DCU_FAST_CODE void GatewayApplication::service_cyclic_feedback(uint32_t now, uin
         collect_begin_us = dcu_time_now_us();
 #endif
         const unsigned a = routes_[c].find(wire_id);
-        if (a < device_count_ && (cyclic_.submitted & (1U << a))) {
+        if (a < device_count_ && ((cyclic_.submitted | cyclic_.enabling) & (1U << a))) {
             if (!cyclic_.tx_eof[a].valid) {
                 collect_tx_events(c, DCU_MOTOR_DEVICES_PER_BUS, a);
                 if (!cyclic_.tx_eof[a].valid) return; // Keep the oldest head until its own TX is known.

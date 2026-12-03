@@ -182,7 +182,8 @@ void GatewayApplication::service_motor_grant(uint32_t now)
         auto &device = devices_[a];
         auto &p = probes_[a];
         if (p.tx || p.awaiting || device.active() || device.protection_latched() ||
-            !(timestamped_motors_ & (1U << a)) || device.poll_can_alias_control_reply()) continue;
+            !(timestamped_motors_ & (1U << a)) || device.poll_can_alias_control_reply() ||
+            !device.allow_idle_probe(now)) continue;
         motor::Command zero{};
         zero.mode = motor::ControlMode::Impedance;
         zero.control_bits = motor::Arm | motor::StartMotion;

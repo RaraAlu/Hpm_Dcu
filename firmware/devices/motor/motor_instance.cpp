@@ -43,6 +43,7 @@ bool MotorInstance::bind(unsigned device, const MotorConfiguration &configuratio
     disable();
     state_ = {};
     control_tx_id_ = 0;
+    enable_tx_ = false;
     bus_ = configuration.bus;
     route_ = configuration.route;
     driver_ = configure_motor_driver(device, configuration, frame_format);
@@ -63,6 +64,7 @@ void MotorInstance::stop(uint16_t fault)
     MotorFeedback *s = &x->feedback;
     if (active() && control_tx_id_)
         dcu_can_cancel_tx(bus_, control_tx_id_);
+    if (active()) driver_->end_control_session();
     x->phase = MotorPhase::Stopped;
     x->neutral_armed = x->neutral_pending = false;
     if (fault && !s->bridge_fault)
@@ -282,12 +284,22 @@ void MotorInstance::control_submitted(uint32_t now, dcu_can_tx_id_t id)
     state_.feedback.mode = state_.phase == MotorPhase::Running ? state_.command.mode : state_.startup_command.mode;
     ++history_.tx_enqueue_count;
 }
+void MotorInstance::control_enable_submitted(dcu_can_tx_id_t id)
+{
+    control_tx_id_ = id;
+    enable_tx_ = true;
+    driver_->control_enable_submitted();
+}
 bool MotorInstance::finish_tx(const dcu_can_tx_event_t &event)
 {
     if (!control_tx_id_ || event.id != control_tx_id_) return false;
     control_tx_id_ = 0;
-    if (event.status == DCU_CAN_TX_COMPLETED) ++history_.tx_complete_count;
-    else if (active()) stop(6);
+    if (event.status == DCU_CAN_TX_COMPLETED) {
+        if (!enable_tx_) ++history_.tx_complete_count;
+    } else if (active()) {
+        stop(6);
+    }
+    enable_tx_ = false;
     return true;
 }
 bool MotorInstance::start_query(uint32_t now, bool cyclic_owner)

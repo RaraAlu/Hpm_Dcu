@@ -59,11 +59,21 @@ public:
     bool protection_latched() const { return state_.feedback.bridge_fault != 0; }
     bool faulted() const { return protection_latched() || state_.feedback.sample.motor_fault; }
     void probe_submitted() { driver_->control_submitted(); }
+    bool allow_idle_probe(uint32_t now) { return driver_ && driver_->allow_idle_probe(now); }
     bool consume_probe(const CanFrame &frame);
     const Command &effective_control() const {
         return state_.phase == detail::MotorPhase::Running ? state_.command : state_.startup_command;
     }
     void control_submitted(uint32_t now_ms, dcu_can_tx_id_t id);
+    ControlEnable prepare_control_enable(CanFrame &frame) const
+    {
+        return driver_->prepare_control_enable(state_.command, frame);
+    }
+    void control_enable_submitted(dcu_can_tx_id_t id);
+    bool accept_control_enable_reply(const CanFrame &frame)
+    {
+        return active() && driver_->accept_control_enable_reply(frame);
+    }
     bool finish_tx(const dcu_can_tx_event_t &event);
     void record_tx_drop() { ++history_.tx_drop_count; }
     // Copy a complete task-owned snapshot without consuming event flags.
@@ -92,6 +102,7 @@ private:
     detail::MotorState state_{};
     detail::MotorHistory history_{};
     dcu_can_tx_id_t control_tx_id_{};
+    bool enable_tx_{};
     Routing route_{};
     uint32_t control_modes_{};
     MotorSessionDriver *driver_{};

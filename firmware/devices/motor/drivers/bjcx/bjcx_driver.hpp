@@ -16,6 +16,11 @@ public:
     bool query_ready(uint32_t) const override;
     bool prepare_start(const Command &, uint32_t, Command &) override;
     void control_submitted() override { ++counter_; }
+    ControlEnable prepare_control_enable(const Command &, CanFrame &) const override;
+    void control_enable_submitted() override { enable_ = Enable::AwaitingReply; }
+    bool accept_control_enable_reply(const CanFrame &) override;
+    void end_control_session() override;
+    bool allow_idle_probe(uint32_t now_ms) override;
     bool supports_preview() const override { return cyclic_mit_; }
     uint8_t preview_counter() const override { return counter_; }
     bool start_query(uint32_t, bool) override { return false; }
@@ -33,11 +38,15 @@ public:
     bool observe_status_reply(const CanFrame &, uint32_t stamp_ms, Feedback &, int32_t &, int32_t &) override;
 
 private:
+    enum class Enable : uint8_t { Disabled, AwaitingReply, Enabled };
     Capabilities capabilities_{};
     uint32_t requested_ms_{}, received_ms_{}, valid_fields_{};
     uint16_t can_id_{}, period_ms_{}, timeout_ms_{};
     int32_t position_urad_{}, velocity_urad_s_{};
+    uint32_t stopped_ms_{};
     uint8_t counter_{};
+    Enable enable_{Enable::Disabled};
+    bool stop_quiet_{};
     bool requested_{}, received_{}, neutral_mit_{}, cyclic_mit_{}, waiting_for_status_{}, ambiguous_status_{};
 };
 
