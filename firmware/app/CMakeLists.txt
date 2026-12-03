@@ -61,6 +61,7 @@ sdk_src(
     production_boot.c
     production_init.cpp
     gateway/gateway_application.cpp
+    gateway/motor_grant.cpp
     gateway/gateway_publication.cpp
     gateway/can/raw_layout.cpp
     gateway/can/can_bus_scheduler.cpp

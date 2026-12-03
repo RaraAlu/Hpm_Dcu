@@ -5,7 +5,7 @@
 #include <cstdint>
 namespace dcu_profile_pdo {
 inline constexpr uint32_t interface_version = 0x00010003u;
-inline constexpr uint32_t profile_id = 1u, profile_revision = 11u;
+inline constexpr uint32_t profile_id = 3305875101u, profile_revision = 11u;
 inline constexpr uint32_t channel_mask = 15u, axis_mask = 65520512u;
 inline constexpr uint32_t motion_parameters_pending_mask = 65520512u;
 struct Unit { const char *name; unsigned slot, bus, can_id; const char *protocol, *model; };
@@ -13,7 +13,7 @@ inline constexpr Unit units[] = {{"waist_1",7,1,1,"encos","7220"},{"waist_2",8,1
 struct Block { uint16_t mapping, object, offset, bytes, fields; };
 struct Image { const Block *blocks; const uint32_t *entries; unsigned count, bytes; };
 struct Mode { Image rx, tx; };
-inline constexpr uint8_t profile_digest[] = {146,149,155,194,47,105,109,124,45,198,27,215,21,228,148,253,245,240,39,153,155,23,189,24,164,38,157,22,196,176,199,39};
+inline constexpr uint8_t profile_digest[] = {197,11,166,157,121,188,106,150,25,223,124,52,10,91,166,40,135,100,78,45,49,163,223,240,220,183,72,95,51,223,88,161};
 inline constexpr uint8_t digest[] = {223,222,155,90,23,239,100,248,24,199,1,70,105,50,169,24,35,200,171,137,90,96,24,245,75,78,226,42,238,11,22,117};
 struct SidebandFrame { uint16_t can_id; uint8_t dlc; };
 struct SidebandSlot { const char *name; bool bound; SidebandFrame frame; };

@@ -1,4 +1,5 @@
 #include "motor_ethercat.h"
+#include "dcu_profile_pdo.hpp"
 #include "head_health.hpp"
 #include "motor_dictionary.hpp"
 #include "motor_pdo_layout.hpp"
@@ -123,7 +124,9 @@ UINT8 MC_OD_Read(UINT16 index, UINT8 sub, UINT32 bytes, UINT16 *data, UINT8 comp
         if (sub > 7) return ABORTIDX_SUBINDEX_NOT_EXISTING;
         if (bytes != (sub == 3 ? 2U : 4U)) return ABORTIDX_PARAM_LENGTH_ERROR;
         const auto active = readiness();
-        const uint32_t values[] = {static_cast<uint16_t>(profile_update::status()), active.profile_id,
+        // A RAM policy update no longer represents the generated YAML configuration.
+        const uint32_t fingerprint = active.revision == dcu_profile_pdo::profile_revision ? active.profile_id : 0;
+        const uint32_t values[] = {static_cast<uint16_t>(profile_update::status()), fingerprint,
             active.revision, profile_update::staged_revision(), profile_policy().readiness_ttl_ms};
         memcpy(data, &values[sub - 3], bytes);
         return 0;
@@ -147,6 +150,33 @@ UINT8 MC_OD_Read(UINT16 index, UINT8 sub, UINT32 bytes, UINT16 *data, UINT8 comp
         return 0;
     }
     if (index == DCU_SDO_2103_PDO_TOPOLOGY) {
+#ifdef DCU_HAS_LIVE_LAYOUT_ID
+        if (sub == 8 || sub == 11) return ABORTIDX_WRITE_ONLY_ENTRY;
+        if (sub == 10) {
+            const auto counts = probe_counts();
+            static_assert(sizeof(counts) == sizeof(mc_topology_t::ProbeCounts));
+            if (bytes != sizeof(counts)) return ABORTIDX_PARAM_LENGTH_ERROR;
+            memcpy(data, &counts, bytes);
+            return 0;
+        }
+        if (sub == 9) {
+            const auto s = motor_grant_status();
+            const uint32_t result[] = {s.request, uint32_t(s.state), adapter::slots_for_devices(s.online),
+                adapter::slots_for_devices(s.faults), s.session, uint32_t(s.boot), uint32_t(s.boot >> 32),
+                uint32_t(s.reason)};
+            static_assert(sizeof(mc_topology_t::GrantStatus) == sizeof(result));
+            if (bytes != sizeof(result)) return ABORTIDX_PARAM_LENGTH_ERROR;
+            memcpy(data, result, bytes);
+            return 0;
+        }
+        if (sub == 7) {
+            if (bytes != 8) return ABORTIDX_PARAM_LENGTH_ERROR;
+            uint64_t value;
+            if (!motor_control_active_wire_identity(&value)) return ABORTIDX_IN_THIS_STATE_DATA_CANNOT_BE_READ_OR_STORED;
+            for (unsigned i = 0; i < bytes; ++i) reinterpret_cast<uint8_t *>(data)[i] = uint8_t(value >> (8 * i));
+            return 0;
+        }
+#endif
         if (sub == 1 || sub == 6) return ABORTIDX_WRITE_ONLY_ENTRY;
         if (sub > 5) return ABORTIDX_SUBINDEX_NOT_EXISTING;
         if (bytes != (sub == 5 ? 8U : 4U)) return ABORTIDX_PARAM_LENGTH_ERROR;
@@ -257,6 +287,21 @@ UINT8 dcu_pdo_topology_sdo_write(UINT16 index, UINT8 sub, UINT32 bytes, UINT16 *
     static_assert(sizeof(mc_topology_t::Selection) == 88);
     const auto *p = reinterpret_cast<const uint8_t *>(data);
     if (sub == 6) return motor_control_commit_topology(load_le(p, 4)) ? 0 : ABORTIDX_VALUE_EXCEEDED;
+#ifdef DCU_HAS_LIVE_LAYOUT_ID
+    if (sub == 11) {
+        const uint64_t boot = load_le(p, 4) | (uint64_t(load_le(p + 4, 4)) << 32);
+        return reset_idle_board(boot) ? 0 : ABORTIDX_IN_THIS_STATE_DATA_CANNOT_BE_READ_OR_STORED;
+    }
+    if (sub == 8) {
+        static_assert(sizeof(mc_topology_t::GrantRequest) == 16);
+        uint64_t layout;
+        if (!motor_control_active_wire_identity(&layout) ||
+            load_le(p + 4, 4) != pdo_layout::active().feedback_axes ||
+            load_le(p + 8, 4) != uint32_t(layout) || load_le(p + 12, 4) != uint32_t(layout >> 32))
+            return ABORTIDX_VALUE_EXCEEDED;
+        return request_motor_grant(load_le(p, 4)) ? 0 : ABORTIDX_IN_THIS_STATE_DATA_CANNOT_BE_READ_OR_STORED;
+    }
+#endif
     if (sub != 1) return ABORTIDX_SUBINDEX_NOT_EXISTING;
     const auto active = readiness();
     const auto *identity = object<mc_layout_identity_t>(0x2102);

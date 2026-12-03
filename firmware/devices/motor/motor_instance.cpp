@@ -126,6 +126,17 @@ bool MotorInstance::preview_control(const Command &command, CanFrame &frame) con
     return driver_ && driver_->encode(command, frame) == Result::Ok;
 }
 
+bool MotorInstance::consume_probe(const CanFrame &frame)
+{
+    Feedback sample{};
+    constexpr unsigned required = Position | Velocity | Current;
+    if (!matches(frame.id) || driver_->decode(frame, sample) != Result::Ok ||
+        (!sample.motor_fault && (sample.valid_fields & required) != required)) return false;
+    // An idle reply is never a cyclic control sample or a fault reset.
+    if (sample.motor_fault) state_.feedback.sample.motor_fault = sample.motor_fault;
+    return true;
+}
+
 
 bool MotorInstance::local_limits_ok() const
 {

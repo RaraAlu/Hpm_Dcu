@@ -7,6 +7,8 @@
 #include "can_transport.h"
 #include "realtime_port.h"
 
+#include "motor_limits.hpp"
+
 namespace dcu::app::gateway_application::detail {
 namespace policy = dcu::app::config::gateway_schedule;
 using motor::RESULT_IO;
@@ -283,6 +285,7 @@ bool GatewayApplication::apply_profile_policy(uint32_t profile, uint32_t base, u
 
 void GatewayApplication::revoke_business()
 {
+    if (grant_.enabled && state_.seen_cycle) revoke_motor_grant(GrantReason::Expired);
     stop_all(0);
     transactions_.reset_session(RESULT_STATE);
     raw_.reset_session();
@@ -331,6 +334,7 @@ DCU_FAST_CODE void GatewayApplication::step_startup(uint32_t now)
 void GatewayApplication::operational(bool op)
 {
     if (!op && state_.operational) {
+        revoke_motor_grant(GrantReason::Expired);
         if (observer_) observer_->stop();
         layout_.motor_owner = 0;
         // 计划内退 OP 不取消协商；其他退站视为旧透传会话终结。
@@ -354,6 +358,7 @@ void GatewayApplication::operational(bool op)
 }
 void GatewayApplication::cycle_fault()
 {
+    revoke_motor_grant(GrantReason::Protection);
     layout_fault();
     startup_.invalidate(DCU_GATEWAY_REASON_PROTOCOL_MISMATCH, dcu_time_now_ms());
     operational(false);
@@ -393,12 +398,25 @@ DCU_FAST_CODE bool GatewayApplication::accept_candidate(const CycleCommand &cand
     }
     const auto &b = candidate.board;
     const bool stop = !(b.control_bits & 1) || (b.control_bits & 2);
+    const bool granted_mode = grant_.enabled && !raw_only(state_.mode);
+    if (granted_mode) {
+        if (!online || !grant_matches(b)) {
+            if (stop && state_.seen_cycle) stop_all(0);
+            return false;
+        }
+        if (!stop && grant_.verified != grant_.members && b.enabled_devices) {
+            if (b.enabled_devices != grant_.members || candidate.cyclic_mit_requested != grant_.members)
+                return false;
+            for (auto bits = grant_.members; bits; bits &= bits - 1U)
+                if (!motor::is_zero_mit(candidate.devices[__builtin_ctz(bits)])) return false;
+        }
+    }
     auto event = stop && (b.enabled_devices || b.unmapped_device_requested) ? PDO_STOP_WITH_TARGETS : PDO_OTHER_FRAME;
     if (state_.pdo_session == PDO_WAIT_BASELINE && b.layout_valid && b.sequence && b.lease_ms &&
         b.lease_ms <= state_.config.max_command_lease_ms && !(b.control_bits & ~6u) &&
         !b.enabled_channels && !b.enabled_devices && !b.unmapped_device_requested)
         event = PDO_ZERO_ENABLE_BASELINE;
-    const auto next_session = dcu_session_next(state_.pdo_session, event, online);
+    const auto next_session = granted_mode ? PDO_CYCLIC : dcu_session_next(state_.pdo_session, event, online);
     if (next_session == PDO_FRAME_REFUSED) return false;
     /* Stop intent always wins, including duplicate sequence or malformed targets. */
     const bool next_cycle = state_.seen_cycle && b.sequence == state_.last_cycle + 1U;
@@ -649,6 +667,7 @@ DCU_FAST_CODE bool GatewayApplication::consume_feedback(unsigned c, const dcu_ca
         auto &device = devices_[index];
         if (!device.accepts_payload(bytes)) return false;
         const uint32_t bit = 1U << index;
+        if (grant_.enabled && probes_[index].awaiting) return probe_reply(index, frame, stamp);
         if (cyclic_.required & bit) {
             const auto tx = cyclic_.tx_eof[index];
             const uint32_t delta = stamp.eof.tick - tx.tick;
@@ -684,6 +703,11 @@ DCU_FAST_CODE bool GatewayApplication::consume_feedback(unsigned c, const dcu_ca
             DCU_BATCH_SAMPLE(index, decoded_us = dcu_time_now_us());
             if (!stage_device(index, now)) return false;
             cyclic_.matched |= bit;
+            if (grant_.enabled) {
+                grant_.verified |= bit;
+                probes_[index].seen = true;
+                probes_[index].seen_ms = stamp.observed_ms;
+            }
             DCU_BATCH_SAMPLE(index, match(stamp.eof.us));
             startup_.observe(index, stamp.observed_ms, now);
             return true;
@@ -726,6 +750,15 @@ DCU_FAST_CODE void GatewayApplication::collect_tx_events(unsigned c, unsigned bu
         if (end > bus_device_count_[c]) continue;
         for (unsigned j = begin; j < end; ++j) {
             const unsigned a = devices_on_bus_[c][j];
+            auto &probe = probes_[a];
+            if (probe.tx && probe.tx == event.id) {
+                probe.tx = 0;
+                probe.completed = event.status == DCU_CAN_TX_COMPLETED && event.eof.valid;
+                if (probe.completed) ++grant_.counts.completed;
+                probe.eof_tick = event.eof.tick;
+                if (!probe.completed) probe.awaiting = probe.seen = false;
+                break;
+            }
             if (!devices_[a].finish_tx(event)) continue;
             if ((cyclic_.submitted & (1U << a)) && event.status == DCU_CAN_TX_COMPLETED) {
                 cyclic_.tx_eof[a] = event.eof;
@@ -905,6 +938,7 @@ DCU_FAST_CODE ProcessResult GatewayApplication::process(const CycleCommand *cand
     uint32_t now = dcu_time_now_ms();
     if (candidate) dcu_profile_path(PATH_CLOCK);
     step_startup(now);
+    if (grant_.status.state == GrantState::Granted) service_motor_grant(now);
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
     if (candidate) dcu_profile_dispatch_mark(DISPATCH_STARTUP_CHECKED);
 #endif
@@ -946,6 +980,7 @@ DCU_FAST_CODE ProcessResult GatewayApplication::process(const CycleCommand *cand
         result.mirrored_devices = 0;
     }
     advance_layout(now);
+    if (grant_.status.state != GrantState::Granted) service_motor_grant(dcu_time_now_ms());
     if (result.accepted && startup_.running() && layout_.phase == PDO_ACTIVE)
         result.raw_mirrored = process_raw(*candidate, now);
     return result;
@@ -966,7 +1001,7 @@ void GatewayApplication::process_bus(unsigned c, uint32_t now, uint32_t now_us)
     dcu_can_rx_stamp_t stamp;
     unsigned n = 0;
     for (; n < 32 && dcu_can_receive(c, &f, &stamp); n++) {
-        if (transactions_.awaiting_tx(c))
+        if (transactions_.awaiting_tx(c) || (grant_.enabled && !state_.operational))
             collect_tx_events(c);
         const bool routed = !pure && consume_feedback(c, f, stamp, now, dcu_time_now_us());
         if (!routed && neutral_run_.active && c == neutral_run_.bus) stop_neutral_run(true);
@@ -1222,6 +1257,11 @@ bool initialize_profile(const dcu_production_profile_t &profile, const CyclicCan
 ChannelConfiguration channel_configuration(unsigned bus) { return application.channel_configuration(bus); }
 bool boot_startup(const dcu_gateway_profile_t &profile, uint64_t boot_id)
 { return application.boot_startup(profile, boot_id); }
+void select_motor_grant() { application.select_motor_grant(); }
+bool request_motor_grant(uint32_t request) { return application.request_motor_grant(request); }
+GrantStatus motor_grant_status() { return application.motor_grant_status(); }
+ProbeCounts probe_counts() { return application.probe_counts(); }
+bool reset_idle_board(uint64_t boot) { return application.reset_idle_board(boot); }
 profile_update::Policy profile_policy() { return application.profile_policy(); }
 bool apply_profile_policy(uint32_t profile, uint32_t base, uint32_t revision, const profile_update::Policy &policy)
 { return application.apply_profile_policy(profile, base, revision, policy); }

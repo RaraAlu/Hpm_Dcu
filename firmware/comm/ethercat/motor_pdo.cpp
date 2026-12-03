@@ -262,6 +262,9 @@ bool bind_publication(const dcu_production_profile_t &profile)
 
 void select_publication(const layout::Layout &wire)
 {
+#ifdef DCU_HAS_LIVE_LAYOUT_ID
+    app::gateway_application::select_motor_grant();
+#endif
     publication.wire = wire;
     std::memset(publication.image, 0, pdo_layout::max_input_bytes);
     *publication.board = {};
@@ -358,7 +361,15 @@ void decode_cycle(const void *image, app::gateway_application::OperatingMode mod
     const auto b = board(image);
     command.board = {b.CycleSeq, 0, b.BoardControl, b.CommandLeaseMs, b.ChannelEnableMask,
         b.InterfaceVersion == MC_INTERFACE_VERSION && !b.Reserved0 && !b.Reserved1 &&
-        !b.Reserved2 && !b.Reserved3 && !b.Reserved4 && !(b.AxisEnableMask >> ENCOS_AXIS_COUNT)};
+        !(b.AxisEnableMask >> ENCOS_AXIS_COUNT)};
+#ifdef DCU_HAS_LIVE_LAYOUT_ID
+    if (!app::gateway_application::raw_only(mode)) {
+        command.board.grant = b.Reserved2;
+        command.board.boot_low = b.Reserved3;
+        command.board.boot_high = b.Reserved4;
+    } else
+#endif
+        command.board.layout_valid &= !b.Reserved2 && !b.Reserved3 && !b.Reserved4;
     command.active_devices = 0;
     command.arm_requested = command.cyclic_mit_requested = 0;
     command.board.unmapped_device_requested = b.AxisEnableMask != 0;
@@ -406,8 +417,10 @@ void decode_cycle(const void *image, app::gateway_application::OperatingMode mod
             command.cyclic_mit_requested |= device_bit;
         }
         command.board.unmapped_device_requested = (b.AxisEnableMask & ~publication.wire.command_axes) != 0;
-        if (mode == app::gateway_application::OperatingMode::MotorWithRaw)
+        if (mode == app::gateway_application::OperatingMode::MotorWithRaw && publication.wire.has_sideband())
             decode_sideband(raw(image), b.CycleSeq, command.raw[0]);
+        else
+            command.raw[0] = {};
     }
 }
 
@@ -479,6 +492,7 @@ static uint16_t checked_mapping(uint16_t *in, uint16_t *out, bool commit)
         if (hot && p != static_cast<unsigned>(gateway::OperatingMode::MotorWithRaw)) continue;
         uint16_t rx[pdo_layout::assignment_capacity], tx[pdo_layout::assignment_capacity];
         auto wire = adapter::requested_layout();
+        if (hot && (!wire.bind_assignment(false, gRxAssign) || !wire.bind_assignment(true, gTxAssign))) continue;
         if (p == 3) {
             const auto count = gRxAssign.u16SubIndex0;
             if (count < 2 || count > ENCOS_CHANNEL_COUNT + 1 || gRxAssign.aEntries[0] != 0x165F)
@@ -499,10 +513,11 @@ static uint16_t checked_mapping(uint16_t *in, uint16_t *out, bool commit)
         unsigned nr = motor_pdo::indices_for(wire, p, false, rx);
         unsigned nt = motor_pdo::indices_for(wire, p, true, tx);
         if (gRxAssign.u16SubIndex0 == nr && gTxAssign.u16SubIndex0 == nt && !memcmp(rx, gRxAssign.aEntries, nr * 2) && !memcmp(tx, gTxAssign.aEntries, nt * 2)) {
-            const bool mapped = hot ? adapter::commit_selection() :
+            const bool mapped = hot ? adapter::commit_selection(wire) :
                                       gateway::map_layout(static_cast<gateway::OperatingMode>(p), p == 3 ? wire.buses : 0);
-            if (!mapped)
-                return ALSTATUSCODE_INVALIDOUTPUTMAPPING;
+            // Without a head, Motor and MotorWithRaw can have identical assignments.
+            // Only the mode approved by the gateway may bind this image.
+            if (!mapped) continue;
             if (p == 3) publication.event = wire;
             latch_layout(p);
             if (p == 3) publication.slave_match = static_cast<uint8_t>(dcu_ssc_station_address());
@@ -523,6 +538,35 @@ bool motor_control_commit_topology(uint32_t generation)
     return generation && generation - 1 == dcu::ethercat::motor_adapter::topology_generation() &&
         checked_mapping(&in, &out, true) == 0;
 }
+
+#ifdef DCU_HAS_LIVE_LAYOUT_ID
+bool motor_control_active_wire_identity(uint64_t *value)
+{
+    namespace gateway = dcu::app::gateway_application;
+    if (!value || (nAlStatus & STATE_MASK) != STATE_PREOP || gateway::topology_pending()) return false;
+    const unsigned mode = static_cast<unsigned>(gateway::mode());
+    if (mode >= pdo_layout::profile_count) return false;
+    const auto &wire = mode == 3 ? pdo_layout::event_layout() : pdo_layout::active();
+    dcu_profile_pdo::LayoutIdentity hash;
+    hash.word(1);
+    for (unsigned dir = 0; dir < 2; ++dir) {
+        const auto &assignment = dir ? gTxAssign : gRxAssign;
+        const auto &image = dir ? dcu_profile_pdo::modes[mode].tx : dcu_profile_pdo::modes[mode].rx;
+        uint16_t expected[pdo_layout::assignment_capacity];
+        const unsigned count = motor_pdo::indices_for(wire, mode, dir, expected);
+        if (count != assignment.u16SubIndex0 || memcmp(expected, assignment.aEntries, count * sizeof(uint16_t))) return false;
+        hash.word(dir); hash.word(count); hash.word(wire.bytes(mode, dir));
+        // Entry descriptions are read-only; the live assignments select them in wire order.
+        wire.visit(mode, dir, [&](const auto &block, unsigned) {
+            unsigned field = 0;
+            for (const auto *b = image.blocks; b != &block; ++b) field += b->fields;
+            hash.block(dir, block, image.entries + field);
+        });
+    }
+    *value = hash.value;
+    return true;
+}
+#endif
 bool motor_control_neutral_feedback_pending(void)
 {
     return dcu::app::gateway_application::neutral_feedback_pending();
@@ -543,7 +587,7 @@ void motor_control_clear_raw_input(void)
     // 各档共用 SSC 的输入镜像，只擦当前映射的透传区，不碰电机字节。
     if (publication.layout == 3) {
         clear_event_image();
-    } else if (publication.layout == 1) {
+    } else if (publication.layout == 1 && publication.raw_tx) {
         *publication.raw = {};
         motor_pdo::store(publication.raw_tx, 0, *publication.raw);
     } else if (publication.layout == 2) {
@@ -643,7 +687,7 @@ DCU_FAST_CODE bool motor_control_prepare_cyclic_input(void)
     dcu_profile_sm3_mark(SM3_BOARD_END);
     publish_channels(publication.online_bits, publication.fault_bits);
     dcu_profile_sm3_mark(SM3_CHANNELS_END);
-    if (publication.layout == static_cast<unsigned>(gateway::OperatingMode::MotorWithRaw))
+    if (publication.layout == static_cast<unsigned>(gateway::OperatingMode::MotorWithRaw) && publication.raw_tx)
         publish_mixed(*publication.raw, gateway::raw_state() == gateway::RawState::Active);
     return true;
 }
@@ -667,7 +711,7 @@ DCU_FAST_CODE void motor_control_prepare_input(void)
     if (publication.motor_layout) publish_axes();
     const bool raw_active = dcu::app::gateway_application::raw_state() == dcu::app::gateway_application::RawState::Active;
     if (profile == 1) {
-        publish_mixed(*publication.raw, raw_active);
+        if (publication.raw_tx) publish_mixed(*publication.raw, raw_active);
         return;
     }
     if (!raw_active) motor_control_clear_raw_input();

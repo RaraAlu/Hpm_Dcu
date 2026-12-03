@@ -121,6 +121,7 @@ bool GatewayApplication::begin_layout(OperatingMode target, uint32_t profile, ui
         !profile || profile != active.profile_id || revision != active.revision ||
         std::memcmp(active.digest, digest, sizeof(digest))) return false;
     layout_.target = target;
+    revoke_motor_grant(GrantReason::Busy);
     if (observer_) observer_->stop();
     layout_.pending_motor_owner = 0;
     layout_.phase = next;

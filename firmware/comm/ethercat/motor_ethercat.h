@@ -27,6 +27,7 @@ uint32_t motor_control_event_lease_us(void);
 
 uint16_t motor_control_mapping(uint16_t *input_size, uint16_t *output_size);
 bool motor_control_commit_topology(uint32_t generation);
+bool motor_control_active_wire_identity(uint64_t *value);
 bool motor_control_verify_contract(void);
 void motor_control_prepare_input(void);
 bool motor_control_prepare_cyclic_input(void);

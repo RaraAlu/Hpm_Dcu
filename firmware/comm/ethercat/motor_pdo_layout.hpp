@@ -37,6 +37,15 @@ static_assert(sizeof(MappedSideband) == mapped_size(dcu_profile_pdo::modes[1].tx
 // Bits and CoE indices retain their physical identities; only the wire is dense.
 struct Layout {
     uint32_t buses{}, command_axes{}, feedback_axes{};
+    struct Order {
+        uint8_t count{}, blocks[assignment_capacity]{};
+    } mixed[2]{};
+
+    constexpr bool has_sideband() const {
+        if constexpr (dcu_profile_pdo::sideband_bus >= 0)
+            return buses & (1u << unsigned(dcu_profile_pdo::sideband_bus & 31));
+        return true; // Native profiles without a head retain their generic raw record.
+    }
 
     static unsigned count(uint32_t bits) { return __builtin_popcount(bits); }
     static uint16_t offset(uint32_t mask, unsigned id, unsigned base, unsigned stride)
@@ -50,9 +59,18 @@ struct Layout {
     {
         const auto &image = tx ? dcu_profile_pdo::modes[mode].tx : dcu_profile_pdo::modes[mode].rx;
         unsigned pos = 0;
+        if (mode == 1 && mixed[tx].count) {
+            for (unsigned i = 0; i < mixed[tx].count; ++i) {
+                const auto &block = image.blocks[mixed[tx].blocks[i]];
+                visit_block(block, pos);
+                pos += block.bytes;
+            }
+            return pos;
+        }
         for (unsigned i = 0; i < image.count; ++i) {
             const auto &block = image.blocks[i];
             const unsigned n = block.mapping - (tx ? 0x1a00 : 0x1600);
+            if (mode == 1 && block.object == (tx ? 0x6400 : 0x7300) && !has_sideband()) continue;
             if (n >= 1 && n <= ENCOS_CHANNEL_COUNT && !(buses & (1U << (n - 1)))) continue;
             if (n >= 0x20 && n < 0x20 + ENCOS_AXIS_COUNT && !((tx ? feedback_axes : command_axes) & (1U << (n - 0x20)))) continue;
             if (n >= 0x50 && n < 0x50 + ENCOS_CHANNEL_COUNT && !(buses & (1U << (n - 0x50)))) continue;
@@ -72,7 +90,33 @@ struct Layout {
         if (mode == 2) return (tx ? sizeof(mc_board_tx_t) : sizeof(mc_board_rx_t)) + count(buses) * sizeof(canfd_bus_pdo_t);
         return (tx ? sizeof(mc_board_tx_t) + count(buses) * sizeof(mc_channel_tx_t) + count(feedback_axes) * motor_feedback_bytes :
                      sizeof(mc_board_rx_t) + count(buses) * sizeof(mc_channel_rx_t) + count(command_axes) * motor_command_bytes) +
-               (mode == 1 ? sizeof(MappedSideband) : 0U);
+               (mode == 1 && has_sideband() ? sizeof(MappedSideband) : 0U);
+    }
+
+    // SSC changes the two assignment lists in PREOP. Accept permutations, not missing or duplicate blocks.
+    template<class Assignment>
+    bool bind_assignment(bool tx, const Assignment &assignment) {
+        const auto &image = tx ? dcu_profile_pdo::modes[1].tx : dcu_profile_pdo::modes[1].rx;
+        const unsigned count = assignment.u16SubIndex0;
+        if (!count || count > assignment_capacity || image.count > assignment_capacity ||
+            assignment.aEntries[0] != (tx ? 0x1a00 : 0x1600)) return false;
+        bool available[assignment_capacity]{};
+        unsigned expected = 0;
+        mixed[tx].count = 0;
+        visit(1, tx, [&](const auto &block, unsigned) {
+            available[&block - image.blocks] = true;
+            ++expected;
+        });
+        if (expected != count) return false;
+        for (unsigned i = 0; i < count; ++i) {
+            unsigned j = 0;
+            while (j < image.count && image.blocks[j].mapping != assignment.aEntries[i]) ++j;
+            if (j == image.count || !available[j]) return false;
+            available[j] = false;
+            mixed[tx].blocks[i] = static_cast<uint8_t>(j);
+        }
+        mixed[tx].count = static_cast<uint8_t>(count);
+        return true;
     }
 };
 

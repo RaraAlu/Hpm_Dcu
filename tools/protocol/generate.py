@@ -480,7 +480,7 @@ def eeprom_header(data):
 
 
 def cyclic_contract(schema, pdos, profile, *, bind_profile=False):
-    from generate_can_profile import profile_digest
+    from generate_can_profile import config_fingerprint, profile_digest
     buses = sorted(c['bus'] for c in profile['channels'])
     counts = [0] * 4
     axes = {}
@@ -524,12 +524,13 @@ def cyclic_contract(schema, pdos, profile, *, bind_profile=False):
         if 'cyclic_sideband' in channel:
             result['cyclic_sideband'] = dict(bus=channel['bus'], **channel['cyclic_sideband'])
     # PREOP exposes this digest, so changes to MCU policy must also invalidate a WG3 image.
+    digest = profile_digest(profile)
     if bind_profile:
-        result['profile_sha256'] = profile_digest(profile).hex()
+        result['profile_sha256'] = digest.hex()
     result['sha256'] = hashlib.sha256(json.dumps(result, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    result['profile_id'] = profile['startup']['profile_id']
+    result['profile_id'] = config_fingerprint(digest)
     result['profile_revision'] = profile['startup']['revision']
-    result['profile_sha256'] = profile_digest(profile).hex()
+    result['profile_sha256'] = digest.hex()
     return result
 
 

@@ -224,7 +224,7 @@ DCU_FAST_CODE bool motor_control_process(uint32_t now_us)
 #endif
         }
     }
-    if (input.mode == application::OperatingMode::MotorWithRaw && result.raw_mirrored)
+    if (input.mode == application::OperatingMode::MotorWithRaw && layout::active().has_sideband() && result.raw_mirrored)
         *object<pdo::layout::MappedSideband>(0x7300) = pdo::raw(input.wire);
     return true;
 }
@@ -286,7 +286,7 @@ bool stage_selection(uint32_t buses, uint32_t axes, uint32_t base)
     return true;
 }
 
-bool commit_selection()
+bool commit_selection(const layout::Layout &validated)
 {
     uint32_t devices = 0;
     for (unsigned i = 0; i < device_count; ++i)
@@ -301,7 +301,7 @@ bool commit_selection()
         *object<mc_identity_t>(axis_object_base(a) + 6) = {};
         *object<mc_transaction_t>(axis_object_base(a) + 7) = {};
     }
-    pdo::select_publication(requested_wire);
+    pdo::select_publication(validated);
     publish_profile();
     publish_owner();
     ++generation;

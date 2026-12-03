@@ -36,7 +36,25 @@ struct BoardCommand {
     uint8_t enabled_channels{};
     // The adapter checks version/reserved fields; stop intent is still honored when false.
     bool layout_valid{}, unmapped_device_requested{};
+    uint32_t grant{}, boot_low{}, boot_high{};
 };
+enum class GrantState : uint32_t { Denied, Pending, Granted };
+enum class GrantReason : uint32_t { None, Offline, Protection, Busy, Expired };
+struct GrantStatus {
+    uint32_t request{};
+    GrantState state{};
+    uint32_t online{}, faults{}, session{};
+    uint64_t boot{};
+    GrantReason reason{};
+};
+struct ProbeCounts {
+    uint32_t submitted{}, completed{}, matched{}, expired{};
+};
+ProbeCounts probe_counts();
+bool reset_idle_board(uint64_t boot);
+void select_motor_grant();
+bool request_motor_grant(uint32_t request);
+GrantStatus motor_grant_status();
 struct ChannelCommand {
     uint16_t control_bits{};
     uint8_t expected_role{};

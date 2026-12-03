@@ -1,0 +1,166 @@
+#include "detail/gateway_application_impl.hpp"
+
+extern "C" uint32_t dcu_motor_probe_tick(bool enabled);
+
+namespace dcu::app::gateway_application::detail {
+namespace {
+constexpr uint32_t reply_ms = 5, online_ms = 40, drain_ms = 20, startup_ms = 10000;
+}
+
+void GatewayApplication::select_motor_grant()
+{
+    revoke_motor_grant(GrantReason::Busy);
+    grant_.enabled = true;
+    grant_.members = 0;
+    for (const auto &route : routes_) grant_.members |= route.members;
+    for (auto &probe : probes_) probe = {};
+}
+
+void GatewayApplication::revoke_motor_grant(GrantReason reason)
+{
+    grant_.status.state = GrantState::Denied;
+    grant_.status.reason = reason;
+    grant_.status.session = grant_.verified = 0;
+    for (auto &probe : probes_) probe.seen = false;
+}
+
+bool GatewayApplication::grant_matches(const BoardCommand &command) const
+{
+    const auto &s = grant_.status;
+    return s.state == GrantState::Granted && command.grant == s.session &&
+        command.boot_low == uint32_t(s.boot) && command.boot_high == uint32_t(s.boot >> 32);
+}
+
+bool GatewayApplication::reset_idle_board(uint64_t boot)
+{
+    if (!boot || boot != readiness().boot_id || !preop_access_allowed() || raw_only(state_.mode) ||
+        grant_.status.state != GrantState::Denied || layout_.switching() || layout_.topology ||
+        motor_grant_status().faults || (state_.board_fault & ~0x44U)) return false;
+    for (unsigned c = 0; c < DCU_DEVICE_CAN_BUS_COUNT; ++c)
+        if (state_.channels[c].enabled && (state_.bus_fault[c] || dcu_can_pending(c, DCU_CAN_DEVICE_ANY) ||
+            dcu_can_is_bus_off_fast(c))) return false;
+    state_.board_fault &= ~0x44U;
+    return true;
+}
+
+GrantStatus GatewayApplication::motor_grant_status()
+{
+    auto &s = grant_.status;
+    const auto now = dcu_time_now_ms();
+    s.online = s.faults = 0;
+    for (auto bits = grant_.members; bits; bits &= bits - 1U) {
+        const unsigned a = __builtin_ctz(bits);
+        const auto &p = probes_[a];
+        if (p.seen && now - p.seen_ms < online_ms) s.online |= 1U << a;
+        if (devices_[a].faulted()) s.faults |= 1U << a;
+    }
+    return s;
+}
+
+bool GatewayApplication::request_motor_grant(uint32_t request)
+{
+    if (!grant_.enabled || !preop_access_allowed() || raw_only(state_.mode) ||
+        layout_.switching() || layout_.topology || !request) return false;
+    auto &s = grant_.status;
+    if (s.state != GrantState::Denied) return request == s.request;
+    s.request = request;
+    s.boot = readiness().boot_id;
+    motor_grant_status();
+    bool bus_fault = false;
+    for (unsigned c = 0; c < DCU_DEVICE_CAN_BUS_COUNT; ++c)
+        if (state_.channels[c].enabled && (state_.bus_fault[c] || dcu_can_is_bus_off_fast(c)))
+            bus_fault = true;
+    if (!s.boot || s.faults || bus_fault || dcu_tx_inhibited() || state_.board_fault || startup_.current_state() == DCU_GATEWAY_FAULT ||
+        grant_.serial == UINT32_MAX) {
+        s.reason = GrantReason::Protection;
+    } else if (s.online != grant_.members) {
+        s.reason = GrantReason::Offline;
+    } else {
+        s.state = GrantState::Pending;
+        s.reason = GrantReason::None;
+        grant_.since_ms = dcu_time_now_ms();
+        dcu_motor_probe_tick(false);
+    }
+    return true;
+}
+
+bool GatewayApplication::probe_reply(unsigned a, const dcu_can_frame_t &frame, const dcu_can_rx_stamp_t &stamp)
+{
+    auto &p = probes_[a];
+    const uint32_t delta = stamp.eof.tick - p.eof_tick;
+    if (!p.awaiting || !p.completed || !stamp.eof.valid || !delta || delta >= 0x80000000U ||
+        stamp.observed_ms - p.sent_ms >= reply_ms || !devices_[a].consume_probe(frame)) return false;
+    p.awaiting = false;
+    p.seen = true;
+    p.seen_ms = stamp.observed_ms;
+    ++grant_.counts.matched;
+    return true;
+}
+
+void GatewayApplication::service_motor_grant(uint32_t now)
+{
+    if (!grant_.enabled) return;
+    auto &s = grant_.status;
+    if (s.state == GrantState::Granted) {
+        if ((!state_.seen_cycle || grant_.verified != grant_.members) && now - grant_.since_ms >= startup_ms) {
+            revoke_motor_grant(GrantReason::Expired);
+            revoke_business();
+        }
+        return;
+    }
+    const bool eligible = state_.config_ready && !state_.operational && !raw_only(state_.mode) &&
+        !layout_.switching() && !layout_.topology && !state_.board_fault && !dcu_tx_inhibited() &&
+        startup_.current_state() != DCU_GATEWAY_FAULT && !transactions_.any_busy();
+    const auto round = dcu_motor_probe_tick(eligible && grant_.members && s.state == GrantState::Denied);
+    bool drained = true, healthy = eligible;
+    for (unsigned c = 0; c < DCU_DEVICE_CAN_BUS_COUNT; ++c) {
+        if (!state_.channels[c].enabled) continue;
+        const bool safe = !state_.bus_fault[c] && !dcu_can_is_bus_off_fast(c) &&
+            dcu_can_rx_drops(c) + raw_.rx_drops(c) + state_.legacy_rx_drop[c] == state_.rx_fault_origin[c];
+        healthy &= safe;
+        for (unsigned j = 0; j < bus_device_count_[c]; ++j) {
+            auto &p = probes_[devices_on_bus_[c][j]];
+            if (p.awaiting && now - p.sent_ms >= reply_ms) {
+                ++grant_.counts.expired;
+                if (p.tx) dcu_can_cancel_tx(c, p.tx);
+                p.awaiting = p.seen = false;
+            }
+            drained &= !p.awaiting && !p.tx && (!p.seen || now - p.sent_ms >= reply_ms);
+        }
+        // With every node powered down MCAN may retry until we cancel. Do not
+        // overlap probes and make an idle bus look like a stalled control queue.
+        const bool tx_pending = dcu_can_pending(c, DCU_CAN_DEVICE_ANY);
+        drained &= !tx_pending;
+        if (!round || !safe || tx_pending || !bus_device_count_[c]) continue;
+        const unsigned j = (round - 1) % bus_device_count_[c];
+        const unsigned a = devices_on_bus_[c][j];
+        auto &device = devices_[a];
+        auto &p = probes_[a];
+        if (p.tx || p.awaiting || device.active() || device.faulted() ||
+            !(timestamped_motors_ & (1U << a)) || device.poll_can_alias_control_reply()) continue;
+        motor::Command zero{};
+        zero.mode = motor::ControlMode::Impedance;
+        zero.control_bits = motor::Arm | motor::StartMotion;
+        dcu_can_frame_t frame{};
+        if (!device.preview_control(zero, frame)) continue;
+        frame.flags = state_.channels[c].frame_format ? DCU_CAN_FLAG_FD | DCU_CAN_FLAG_BRS : 0;
+        p.tx = dcu_can_submit(c, j, &frame);
+        if (!p.tx) continue;
+        ++grant_.counts.submitted;
+        device.probe_submitted();
+        p.sent_ms = now;
+        p.awaiting = true;
+        p.completed = false;
+    }
+    if (s.state != GrantState::Pending) return;
+    motor_grant_status();
+    if (!healthy || s.faults) revoke_motor_grant(GrantReason::Protection);
+    else if (s.online != grant_.members) revoke_motor_grant(GrantReason::Offline);
+    else if (now - grant_.since_ms >= drain_ms) revoke_motor_grant(GrantReason::Busy);
+    else if (drained) {
+        s.session = ++grant_.serial;
+        s.state = GrantState::Granted;
+        grant_.since_ms = now;
+    }
+}
+}

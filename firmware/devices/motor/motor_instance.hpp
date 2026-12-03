@@ -56,6 +56,9 @@ public:
     bool consume_feedback(const CanFrame &, uint32_t timestamp_ms, uint32_t now_ms);
     bool encode_control(dcu_can_frame_t &frame) const;
     bool preview_control(const Command &command, CanFrame &frame) const;
+    bool faulted() const { return state_.feedback.bridge_fault || state_.feedback.sample.motor_fault; }
+    void probe_submitted() { driver_->control_submitted(); }
+    bool consume_probe(const CanFrame &frame);
     const Command &effective_control() const {
         return state_.phase == detail::MotorPhase::Running ? state_.command : state_.startup_command;
     }

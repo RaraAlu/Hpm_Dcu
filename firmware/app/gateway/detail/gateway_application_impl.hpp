@@ -45,6 +45,11 @@ struct ReceiveRoutes {
 // MainLoop and SDO callbacks share one task; only the C/C++ entry points own this object.
 class GatewayApplication {
 public:
+    void select_motor_grant();
+    bool request_motor_grant(uint32_t request);
+    GrantStatus motor_grant_status();
+    ProbeCounts probe_counts() const { return grant_.counts; }
+    bool reset_idle_board(uint64_t boot);
     bool initialize(const Configuration &profile, const CyclicCanObserver *observer = nullptr);
     ChannelConfiguration channel_configuration(unsigned bus) const {
         return bus < DCU_DEVICE_CAN_BUS_COUNT ? state_.channels[bus] : ChannelConfiguration{};
@@ -147,6 +152,21 @@ private:
     bool channel_active(unsigned bus) const;
     bool command_permitted(uint32_t now_ms) const;
     void stop_all(uint16_t fault);
+    void service_motor_grant(uint32_t now);
+    void revoke_motor_grant(GrantReason reason);
+    bool grant_matches(const BoardCommand &command) const;
+    bool probe_reply(unsigned device, const dcu_can_frame_t &, const dcu_can_rx_stamp_t &);
+    struct Probe {
+        dcu_can_tx_id_t tx{};
+        uint32_t sent_ms{}, seen_ms{}, eof_tick{};
+        bool awaiting{}, completed{}, seen{};
+    } probes_[DCU_MOTOR_DEVICE_CAPACITY]{};
+    struct {
+        GrantStatus status{};
+        ProbeCounts counts{};
+        uint32_t members{}, serial{}, since_ms{}, verified{};
+        bool enabled{};
+    } grant_;
     void stop_neutral_run(bool fault);
     bool neutral_window_open(uint32_t now_us) const;
     void service_neutral_run(unsigned bus, uint32_t now_ms, bool drained);

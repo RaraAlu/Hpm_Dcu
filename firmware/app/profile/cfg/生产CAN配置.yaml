@@ -1,6 +1,5 @@
 schema_version: 3
 startup:
-  profile_id: 1
   revision: 11
   readiness_ttl_ms: 1000
   activation_wait_s: 5

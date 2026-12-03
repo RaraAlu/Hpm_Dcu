@@ -13,6 +13,16 @@ def profile_digest(profile):
     return hashlib.sha256(json.dumps(profile, sort_keys=True, separators=(",", ":")).encode()).digest()
 
 
+def config_fingerprint(digest):
+    if len(digest) != 32:
+        raise ValueError("expected a SHA-256 configuration digest")
+    for offset in range(0, 32, 4):
+        word = int.from_bytes(digest[offset:offset + 4], "big")
+        if word > 1:
+            return word
+    raise ValueError("cannot derive a non-reserved configuration fingerprint")
+
+
 def bounded(value, low, high, name):
     require(type(value) is int and low <= value <= high, f"{name}: expected integer in [{low}, {high}]")
     return value
@@ -164,13 +174,13 @@ def header(profile):
     uint(profile["schema_version"], 8, "schema_version", 1)
     require(profile["schema_version"] == 3, "unsupported production Profile schema")
     startup = profile["startup"]
-    keys(startup, {"profile_id", "revision", "readiness_ttl_ms", "activation_wait_s"}, "startup")
-    profile_id = bounded(startup["profile_id"], 1, 0xFFFFFFFF, "profile_id")
+    keys(startup, {"revision", "readiness_ttl_ms", "activation_wait_s"}, "startup")
     revision = bounded(startup["revision"], 1, 0xFFFFFFFF, "revision")
     ttl = bounded(startup["readiness_ttl_ms"], 100, 10000, "readiness_ttl_ms")
     # Part of the schema-v3 Profile digest, not a production readiness deadline.
     bounded(startup["activation_wait_s"], 1, 60, "activation_wait_s")
     digest = profile_digest(profile)
+    profile_id = config_fingerprint(digest)
     digest_bytes = ", ".join(f"0x{byte:02x}" for byte in digest)
     safety = profile["safety"]
     keys(safety, {"max_command_lease_ms", "feedback_timeout_ms"}, "safety")
