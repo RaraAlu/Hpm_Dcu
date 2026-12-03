@@ -643,6 +643,18 @@ bool dcu_can_pending(unsigned bus, unsigned device)
                                 s_tx[bus][i].in_flight_device == DCU_CAN_DEVICE_RAW)) return true;
     return false;
 }
+bool dcu_can_begin_idle_recovery(unsigned bus)
+{
+    if (!dcu_can_channel_config(bus) || dcu_tx_inhibited() ||
+        dcu_can_pending(bus, DCU_CAN_DEVICE_ANY) || s_mcan[bus]->TXBRP ||
+        dcu_can_bus_state(bus) != DCU_CAN_BUS_OFF ||
+        !(s_mcan[bus]->CCCR & MCAN_CCCR_INIT_MASK)) return false;
+    // Request hardware recovery without waiting in the worker or clearing
+    // diagnostic registers. PSR.BO remains the gate until recovery completes.
+    mcan_enter_normal_mode(s_mcan[bus]);
+    return true;
+}
+
 unsigned dcu_can_tx_free(unsigned bus)
 {
     return dcu_can_channel_config(bus) ? MCAN_TXFQS_TFFL_GET(s_mcan[bus]->TXFQS) : 0;

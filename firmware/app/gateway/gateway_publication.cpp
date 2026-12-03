@@ -28,6 +28,8 @@ DCU_FAST_CODE void GatewayApplication::prepare_publication(Publication &snapshot
             if (status.fault) snapshot.fault_devices |= bit;
         }
     }
+    if (grant_.enabled && !raw_only(state_.mode) && grant_.status.state != GrantState::Granted)
+        snapshot.online_devices = motor_grant_status().online;
     prepare_header(snapshot, now, active);
 }
 
@@ -61,6 +63,8 @@ DCU_FAST_CODE void GatewayApplication::prepare_header(Publication &snapshot, uin
     snapshot.accepted_cycle_sequence = state_.last_cycle;
     snapshot.cycle_sequence = state_.board_command.sequence;
     snapshot.board_status = state_.board_fault | (state_.config_ready ? 1 : 0) | (state_.operational ? 2 : 0);
+    if (grant_.enabled && !raw_only(state_.mode) && grant_.status.state != GrantState::Granted)
+        snapshot.board_status |= grant_.status.state == GrantState::Paused ? 0x200U : 0x100U;
     snapshot.online_channels = snapshot.fault_channels = 0;
     uint32_t rx_drops_total = 0;
     for (unsigned c = 0; c < DCU_DEVICE_CAN_BUS_COUNT; c++) {

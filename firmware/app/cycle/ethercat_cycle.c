@@ -566,6 +566,10 @@ static bool check_faults(uint32_t now_us)
     return true;
 }
 
+static volatile struct {
+    uint32_t epoch, missing, budget_us, prepared_us, committed_us, cleaned_us;
+} withdrawal_trace __attribute__((section(".fast_ram.bss")));
+
 static void publish_due(void)
 {
     const uint32_t epoch = read_handoff(&pipeline.epoch);
@@ -573,8 +577,26 @@ static void publish_due(void)
     const uint32_t entry = dcu_profile_cycle();
 #endif
     uint32_t now_us = dcu_time_now_us();
-    if (check_faults(now_us) || !pdo_pipeline_publish_due(&pipeline, now_us))
-        return;
+    if (check_faults(now_us)) return;
+    bool withdrawn = false;
+    if (!pdo_pipeline_publish_due(&pipeline, now_us)) {
+        const uint32_t missing = read_handoff(&pipeline.cyclic_missing);
+        if (!missing || read_handoff(&pipeline.published) || !read_handoff(&pipeline.cyclic_active) ||
+            read_handoff(&pipeline.cyclic_epoch) != epoch || runtime.processed_epoch != epoch) return;
+        // Reserve time for cancellation and a negative acknowledgement, not extra CAN time.
+        const uint32_t cutoff = pdo_pipeline_cyclic_deadline(&pipeline, read_handoff(&pipeline.sync_us));
+        if (cutoff - now_us > 120U) return;
+        withdrawal_trace.epoch = epoch;
+        withdrawal_trace.missing = missing;
+        withdrawal_trace.budget_us = cutoff - now_us;
+        withdrawal_trace.prepared_us = withdrawal_trace.committed_us = withdrawal_trace.cleaned_us = 0;
+        if (!motor_control_prepare_missing_input(missing)) return;
+        withdrawal_trace.prepared_us = dcu_time_now_us() - now_us;
+        cycle_diagnostics.missing_can_devices = missing;
+        withdrawn = true;
+        pdo_pipeline_update_cyclic(&pipeline, epoch, 0);
+        if (!pdo_pipeline_publish_due(&pipeline, dcu_time_now_us())) return;
+    }
     uint32_t sync_us = read_handoff(&pipeline.sync_us);
     if (epoch != read_handoff(&pipeline.epoch)) return;
     /* DC carries its processed epoch; SM2 publishes the latest available feedback. */
@@ -614,7 +636,7 @@ static void publish_due(void)
 #if defined(CONFIG_IRQ_CYCLE_PROFILE)
         dcu_profile_sm3_begin(entry);
 #endif
-        if (!motor_control_prepare_cyclic_input()) {
+        if (!withdrawn && !motor_control_prepare_cyclic_input()) {
             pdo_pipeline_fault(&pipeline, PDO_PIPELINE_CAN_FEEDBACK_MISSING);
             (void)check_faults(dcu_time_now_us());
             return;
@@ -644,7 +666,13 @@ static void publish_due(void)
         const uint32_t latch_ticks = read_handoff(&pipeline.latch_ticks);
         uint16_t capacity;
         const void *image = dcu_ssc_txpdo_buffer(&capacity);
-        if (capacity < nPdInputSize || !hw_esc_publish_pdo_before(epoch, nEscAddrInputData, image, nPdInputSize, deadline)) {
+        // With zero replies SM3 has not been opened. Replace even partially staged
+        // measurements, leaving the terminal word to the deadline-checked commit.
+        if (!image || capacity < nPdInputSize ||
+            (withdrawn && b3BufferMode && (nPdInputSize < 8 ||
+             !hw_esc_stage_sm3(epoch, nEscAddrInputData, nPdInputSize, 4,
+                               (const uint8_t *)image + 4, nPdInputSize - 4))) ||
+            !hw_esc_publish_pdo_before(epoch, nEscAddrInputData, image, nPdInputSize, deadline)) {
             pdo_pipeline_fault(&pipeline, PDO_PIPELINE_TX_LATE);
             (void)check_faults(dcu_time_now_us());
             return;
@@ -667,7 +695,12 @@ static void publish_due(void)
         cycle_diagnostics.publish_max_us = end_us - now_us;
     const bool marked = pdo_pipeline_mark_published(&pipeline, epoch, end_us);
     if (marked) {
-        if (cyclic) {
+        if (withdrawn) {
+            withdrawal_trace.committed_us = end_us - now_us;
+            motor_control_finish_feedback_withdrawal();
+            withdrawal_trace.cleaned_us = dcu_time_now_us() - now_us;
+        }
+        if (cyclic && !withdrawn) {
             if (!cyclic_latency.count) {
                 cyclic_latency.first_epoch = epoch;
                 cyclic_latency.min_ticks = elapsed_ticks;

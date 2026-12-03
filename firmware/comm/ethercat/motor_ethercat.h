@@ -31,6 +31,8 @@ bool motor_control_active_wire_identity(uint64_t *value);
 bool motor_control_verify_contract(void);
 void motor_control_prepare_input(void);
 bool motor_control_prepare_cyclic_input(void);
+bool motor_control_prepare_missing_input(uint32_t missing);
+void motor_control_finish_feedback_withdrawal(void);
 void motor_control_clear_raw_input(void);
 bool motor_control_neutral_feedback_pending(void);
 void motor_control_set_cyclic_feedback_window(uint32_t period_us, uint32_t deadline_us);

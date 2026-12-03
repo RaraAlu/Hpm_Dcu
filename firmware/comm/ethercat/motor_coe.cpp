@@ -268,7 +268,8 @@ UINT8 validate_write(UINT16 index, UINT8 sub, UINT32 bytes, UINT8 complete, Writ
     if (!(field->access & 2))
         return ABORTIDX_READ_ONLY_ENTRY;
     bool command = index >= 0x2200 && index <= 0x23B0, owner = index == 0x2003;
-    if (index != DCU_SDO_2101_PDO_LAYOUT && !command && !owner && !preop())
+    const bool op_grant = index == DCU_SDO_2103_PDO_TOPOLOGY && sub == 8 && (nAlStatus & STATE_MASK) == STATE_OP;
+    if (index != DCU_SDO_2101_PDO_LAYOUT && !command && !owner && !op_grant && !preop())
         return ABORTIDX_IN_THIS_STATE_DATA_CANNOT_BE_READ_OR_STORED;
     if (bytes != field->bytes) {
         if (index == profile_update_index && sub == 1)

@@ -360,16 +360,19 @@ void decode_cycle(const void *image, app::gateway_application::OperatingMode mod
     }
     const auto b = board(image);
     command.board = {b.CycleSeq, 0, b.BoardControl, b.CommandLeaseMs, b.ChannelEnableMask,
-        b.InterfaceVersion == MC_INTERFACE_VERSION && !b.Reserved0 && !b.Reserved1 &&
+        b.InterfaceVersion == MC_INTERFACE_VERSION && !b.Reserved0 &&
         !(b.AxisEnableMask >> ENCOS_AXIS_COUNT)};
 #ifdef DCU_HAS_LIVE_LAYOUT_ID
     if (!app::gateway_application::raw_only(mode)) {
         command.board.grant = b.Reserved2;
         command.board.boot_low = b.Reserved3;
         command.board.boot_high = b.Reserved4;
+        command.board.pause_ack = b.Reserved1 == 1 && b.Reserved2 && b.BoardControl == 1 &&
+            !b.AxisEnableMask && !b.ChannelEnableMask;
+        command.board.layout_valid &= !b.Reserved1 || command.board.pause_ack;
     } else
 #endif
-        command.board.layout_valid &= !b.Reserved2 && !b.Reserved3 && !b.Reserved4;
+        command.board.layout_valid &= !b.Reserved1 && !b.Reserved2 && !b.Reserved3 && !b.Reserved4;
     command.active_devices = 0;
     command.arm_requested = command.cyclic_mit_requested = 0;
     command.board.unmapped_device_requested = b.AxisEnableMask != 0;
@@ -530,7 +533,14 @@ static uint16_t checked_mapping(uint16_t *in, uint16_t *out, bool commit)
     return ALSTATUSCODE_INVALIDOUTPUTMAPPING;
 }
 uint16_t motor_control_mapping(uint16_t *in, uint16_t *out)
-{ return checked_mapping(in, out, false); }
+{
+    const auto result = checked_mapping(in, out, false);
+#ifdef DCU_HAS_LIVE_LAYOUT_ID
+    uint64_t identity;
+    if (!result && !motor_control_active_wire_identity(&identity)) return ALSTATUSCODE_INVALIDOUTPUTMAPPING;
+#endif
+    return result;
+}
 
 bool motor_control_commit_topology(uint32_t generation)
 {
@@ -543,7 +553,13 @@ bool motor_control_commit_topology(uint32_t generation)
 bool motor_control_active_wire_identity(uint64_t *value)
 {
     namespace gateway = dcu::app::gateway_application;
-    if (!value || (nAlStatus & STATE_MASK) != STATE_PREOP || gateway::topology_pending()) return false;
+    static uint64_t mapped_identity;
+    if (!value || gateway::topology_pending()) return false;
+    if ((nAlStatus & STATE_MASK) == STATE_OP) {
+        *value = mapped_identity;
+        return mapped_identity != 0;
+    }
+    if ((nAlStatus & STATE_MASK) != STATE_PREOP) return false;
     const unsigned mode = static_cast<unsigned>(gateway::mode());
     if (mode >= pdo_layout::profile_count) return false;
     const auto &wire = mode == 3 ? pdo_layout::event_layout() : pdo_layout::active();
@@ -563,7 +579,7 @@ bool motor_control_active_wire_identity(uint64_t *value)
             hash.block(dir, block, image.entries + field);
         });
     }
-    *value = hash.value;
+    *value = mapped_identity = hash.value;
     return true;
 }
 #endif
@@ -670,6 +686,21 @@ bool motor_control_prepare_event_input(bool allow_empty, bool *has_frame)
     memcpy(publication.event_header, publication.image, dcu_can_event::header_bytes);
     *has_frame = any;
     return true;
+}
+
+DCU_FAST_CODE bool motor_control_prepare_missing_input(uint32_t missing)
+{
+    if (!publication.motor_layout ||
+        !dcu::app::gateway_application::withdraw_missing_feedback(missing, publication.snapshot)) return false;
+    memset(publication.image, 0, publication.wire.bytes(publication.layout, true));
+    publish_board(0, 0); // No accepted command, no valid samples, no stale sideband.
+    publish_channels(0, 0);
+    return true;
+}
+
+void motor_control_finish_feedback_withdrawal(void)
+{
+    dcu::app::gateway_application::finish_feedback_withdrawal();
 }
 
 DCU_FAST_CODE bool motor_control_prepare_cyclic_input(void)

@@ -40,7 +40,7 @@ uint32_t dcu_motor_probe_tick(bool enabled)
     if (enabled && now - probe_wake_ms >= 2U) {
         probe_wake_ms = now;
         xTaskNotifyGive(probe_handle);
-        // PREOP only. Under heavy SSC maintenance the worker may never block.
+        // Only while ungranted. Under heavy SSC maintenance the worker may never block.
         taskYIELD();
     }
     const uint32_t round = __atomic_exchange_n(&probe_due, 0, __ATOMIC_ACQ_REL);

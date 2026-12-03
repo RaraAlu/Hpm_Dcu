@@ -37,8 +37,9 @@ struct BoardCommand {
     // The adapter checks version/reserved fields; stop intent is still honored when false.
     bool layout_valid{}, unmapped_device_requested{};
     uint32_t grant{}, boot_low{}, boot_high{};
+    bool pause_ack{};
 };
-enum class GrantState : uint32_t { Denied, Pending, Granted };
+enum class GrantState : uint32_t { Denied, Pending, Granted, Paused };
 enum class GrantReason : uint32_t { None, Offline, Protection, Busy, Expired };
 struct GrantStatus {
     uint32_t request{};
@@ -142,6 +143,8 @@ bool read_device(unsigned device, motor::MotorFeedback &feedback, motor::MotorDi
 using FeedbackWriter = bool (*)(unsigned device, const Publication::Device &, bool online, bool fault);
 void bind_feedback_writer(FeedbackWriter writer);
 bool finish_cyclic_publication(Publication &snapshot);
+bool withdraw_missing_feedback(uint32_t missing, Publication &snapshot);
+void finish_feedback_withdrawal();
 void prepare_publication(Publication &snapshot);
 bool neutral_feedback_pending();
 void set_cyclic_feedback_window(uint32_t period_us, uint32_t deadline_us);

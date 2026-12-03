@@ -9,6 +9,8 @@ namespace dcu::motor {
 using detail::MotorPhase;
 
 namespace {
+constexpr uint16_t motor_alarm_during_control = 10;
+
 bool feedback_fault_free(const MotorFeedback &feedback)
 {
     return !feedback.sample.motor_fault && !feedback.bridge_fault;
@@ -132,8 +134,8 @@ bool MotorInstance::consume_probe(const CanFrame &frame)
     constexpr unsigned required = Position | Velocity | Current;
     if (!matches(frame.id) || driver_->decode(frame, sample) != Result::Ok ||
         (!sample.motor_fault && (sample.valid_fields & required) != required)) return false;
-    // An idle reply is never a cyclic control sample or a fault reset.
-    if (sample.motor_fault) state_.feedback.sample.motor_fault = sample.motor_fault;
+    // Refresh the live device alarm, never the control sample or bridge protection.
+    state_.feedback.sample.motor_fault = sample.motor_fault;
     return true;
 }
 
@@ -309,7 +311,7 @@ bool MotorInstance::consume_status_reply(const CanFrame &frame, uint32_t stamp)
     state_.online_ms = stamp;
     state_.new_feedback = true;
     ++history_.rx_valid_count;
-    if (state_.feedback.sample.motor_fault) stop(0);
+    if (state_.feedback.sample.motor_fault) stop(active() ? motor_alarm_during_control : 0);
     return true;
 }
 
@@ -344,7 +346,7 @@ bool MotorInstance::consume_feedback(const CanFrame &frame, uint32_t stamp, uint
     }
     x.online_ms = stamp;
     ++history_.rx_valid_count;
-    if (x.feedback.sample.motor_fault) stop(0);
+    if (x.feedback.sample.motor_fault) stop(active() ? motor_alarm_during_control : 0);
     return true;
 }
 

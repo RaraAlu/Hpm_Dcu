@@ -110,6 +110,8 @@ public:
         return cyclic_.required & ~cyclic_.matched;
     }
     void fault_cyclic_feedback(uint32_t missing);
+    bool withdraw_missing_feedback(uint32_t missing, Publication &snapshot);
+    void finish_feedback_withdrawal();
     bool take_raw_frame(unsigned bus, dcu_can_frame_t &frame);
 
 private:
@@ -153,6 +155,7 @@ private:
     bool command_permitted(uint32_t now_ms) const;
     void stop_all(uint16_t fault);
     void service_motor_grant(uint32_t now);
+    bool handle_idle_bus_off(unsigned bus, uint32_t now);
     void revoke_motor_grant(GrantReason reason);
     bool grant_matches(const BoardCommand &command) const;
     bool probe_reply(unsigned device, const dcu_can_frame_t &, const dcu_can_rx_stamp_t &);
@@ -164,7 +167,10 @@ private:
     struct {
         GrantStatus status{};
         ProbeCounts counts{};
+        uint32_t probing_buses{}, recovery_ms[DCU_DEVICE_CAN_BUS_COUNT]{};
         uint32_t members{}, serial{}, since_ms{}, verified{};
+        uint32_t pause_sequence{};
+        bool quiet{}, pause_acknowledged{};
         bool enabled{};
     } grant_;
     void stop_neutral_run(bool fault);
