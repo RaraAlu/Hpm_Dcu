@@ -4,8 +4,8 @@
 
 ## 测量口径
 
-- [探针时序](../../tests/host/ethercat_data/one_cycle_pdo.hpp)：编译时显式设 `DCU_ONE_CYCLE_SM2_PREPARE_US=0` 得到带打点的原路径，设为 `50` 得到提前准备路径。未定义时不启用 SM2 分段记录。前一拍已冻结的 N 拍起点不因迟到而平移；在 N 之前不调用发送。若发送决定已迟至本拍配置的 Sync0 相位，终止该轮，不让已排队的 SM2 随后续 SM3 被发出。
-- [IgH 调用](../../tests/host/ethercat_data/production_ready_probe.cpp)：`sm2_entry_ns` 在上拍读回和核对后，`sm2_wake_ns` 在本拍准备开始前；仅当尚未到准备点才会睡眠。两者用于区分「上拍占用了准备窗口」与「调用等待后醒晚了」。准备包括填 PDO、更新 IgH 应用时间；`sm2_prepared_ns` 后才排 DC 报文和 SM2 写域，`sm2_queued_ns` 是入队返回时间。最后记发送调用前的 `write_ns` 和调用返回的 `sm2_send_return_ns`。应用时间按当下时刻换算，不提交未来时戳。同帧 FRMW 来自 ESC，用户态调用时间不是物理上线时间。
+- [探针时序](https://github.com/RaraAlu/Hpm_Dcu/blob/0511d33ce1060ecf4e0d29be1e769d2d060399d5/tests/host/ethercat_data/one_cycle_pdo.hpp)：编译时显式设 `DCU_ONE_CYCLE_SM2_PREPARE_US=0` 得到带打点的原路径，设为 `50` 得到提前准备路径。未定义时不启用 SM2 分段记录。前一拍已冻结的 N 拍起点不因迟到而平移；在 N 之前不调用发送。若发送决定已迟至本拍配置的 Sync0 相位，终止该轮，不让已排队的 SM2 随后续 SM3 被发出。
+- [IgH 调用](https://github.com/RaraAlu/Hpm_Dcu/blob/0511d33ce1060ecf4e0d29be1e769d2d060399d5/tests/host/ethercat_data/production_ready_probe.cpp)：`sm2_entry_ns` 在上拍读回和核对后，`sm2_wake_ns` 在本拍准备开始前；仅当尚未到准备点才会睡眠。两者用于区分「上拍占用了准备窗口」与「调用等待后醒晚了」。准备包括填 PDO、更新 IgH 应用时间；`sm2_prepared_ns` 后才排 DC 报文和 SM2 写域，`sm2_queued_ns` 是入队返回时间。最后记发送调用前的 `write_ns` 和调用返回的 `sm2_send_return_ns`。应用时间按当下时刻换算，不提交未来时戳。同帧 FRMW 来自 ESC，用户态调用时间不是物理上线时间。
 - B 的 `50` 是**最多**可提前的时间。前一拍要到 +975 µs 才开始收反馈，因此正常计分时 N−50 µs 已被占用。B 不拆线程、不跳过上拍验证、不重复发包；在剩余时间内填数据、入队，再短暂忙等到 N。逐拍检查上一拍反馈时间不晚于本拍准备入口。
 
 ## 短测结果

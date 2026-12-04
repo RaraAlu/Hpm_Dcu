@@ -22,8 +22,8 @@
 
 ## 离线与台架
 
-- [调度与验收](../../tests/host/ethercat_data/one_cycle_pdo.hpp)分别记录实际醒来、首轮接收起点和原本的最终确认；在计时构建中，首收早于 +975 µs 即不能通过。晚醒已过 +975 µs 则立即走正常收取，不重发，不平移截止。
-- [离线注入](../../tests/host/ethercat_data/test_one_cycle_pdo.cpp)覆盖唤醒延迟 0、23.167、40、50、60、80 µs；晚醒 40 µs 时仍在 +975 µs 才实际接收，晚醒 80 µs 时 +1005 µs 才收，即使回显正确仍判超期。也覆盖准时醒但忙等中被延迟 30 µs、首收提前 1 ns 等反例。相关主机测试 20 项通过。
+- [调度与验收](https://github.com/RaraAlu/Hpm_Dcu/blob/0511d33ce1060ecf4e0d29be1e769d2d060399d5/tests/host/ethercat_data/one_cycle_pdo.hpp)分别记录实际醒来、首轮接收起点和原本的最终确认；在计时构建中，首收早于 +975 µs 即不能通过。晚醒已过 +975 µs 则立即走正常收取，不重发，不平移截止。
+- [离线注入](https://github.com/RaraAlu/Hpm_Dcu/blob/0511d33ce1060ecf4e0d29be1e769d2d060399d5/tests/host/ethercat_data/test_one_cycle_pdo.cpp)覆盖唤醒延迟 0、23.167、40、50、60、80 µs；晚醒 40 µs 时仍在 +975 µs 才实际接收，晚醒 80 µs 时 +1005 µs 才收，即使回显正确仍判超期。也覆盖准时醒但忙等中被延迟 30 µs、首收提前 1 ns 等反例。相关主机测试 20 项通过。
 - 计分时临时移开可迁移无关线程，预检没有设备 IRQ 指向 CPU6。用已有 HPM 镜像，核对镜像及两个 Flash 保留区后正常复位，没有烧录；四轮启动编号均为 116。各组只读 Profile 前后一致，不接 CAN，不改 MCU、PDO 布局或生产 DriverModule。结束时 IgH Idle、从站 PREOP、HPM 暂停，临时亲和性已恢复；SII 回读一致，启动编号日志保留。
 
 [基线结果](../../artifacts/target/pdo-collect-prewake-20261119-ZKECNo/legacy-long.json) · [提前组结果](../../artifacts/target/pdo-collect-prewake-20261119-ZKECNo/early-long.json) · [基线逐拍 CSV](../../artifacts/target/pdo-collect-prewake-20261119-ZKECNo/legacy-long.csv) · [提前组逐拍 CSV](../../artifacts/target/pdo-collect-prewake-20261119-ZKECNo/early-long.csv) · [RK 与分析机核对的校验和](../../artifacts/target/pdo-collect-prewake-20261119-ZKECNo/capture-sha256.txt)。复核命令：`python3 tests/host/ethercat_data/summarize_collect_timing.py <同名 CSV/log 的路径前缀>`。
