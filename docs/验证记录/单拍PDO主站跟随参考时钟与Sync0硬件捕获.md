@@ -1,5 +1,7 @@
 # 单拍 PDO：RK 跟随 HPM 参考时钟与 Sync0 硬件捕获
 
+[文档索引 · 主站调度与耐久](../文档索引.md#主站调度与耐久) · [当前配置与验收范围](../../README.md#当前配置与验收)
+
 2026-11-19，同一台 RK3588、同一块 HPM5E31，两种同步方式按 A 短、B 短、A 长、B 长分别运行。**RK 跟随 HPM 消除了本次观测到的 SM2 到 Sync0 的持续收窄，但 60 秒端到端验收仍未通过。片内 Sync0 在两个实际运行窗口都通过 ±1 µs。**
 
 ## 结果
@@ -29,7 +31,7 @@
 
 ## 证据与复核
 
-[实板原始记录](../../artifacts/target/pdo-clock-ab-20261119-QFNWvU/)含每轮的逐拍 CSV、IgH 日志、64 字节硬件捕获统计、MCU 轨迹、镜像保护清单和 JSON 裁决。复核示例：
+实板原始记录（本机 `artifacts/target/pdo-clock-ab-20261119-QFNWvU/`）含每轮的逐拍 CSV、IgH 日志、64 字节硬件捕获统计、MCU 轨迹、镜像保护清单和 JSON 裁决。复核示例：
 
 ```bash
 python3 tests/host/ethercat_data/summarize_probe_clock.py artifacts/target/pdo-clock-ab-20261119-QFNWvU hpm-reference long

@@ -1,5 +1,7 @@
 # 单拍 PDO：主站 SM3 等待返回与醒后处理复测
 
+[文档索引 · 主站调度与耐久](../文档索引.md#主站调度与耐久) · [当前配置与验收范围](../../README.md#当前配置与验收)
+
 2026-11-19。接续[主站跟随参考时钟的实板对照](单拍PDO主站跟随参考时钟与Sync0硬件捕获.md)。短测 32/32 通过后才开始长测；长测 **60,000/60,000 拍按时同序号回显**，没有漏拍。本轮最慢的 SM3 发送调用主要晚在定时等待返回，不在醒后处理。
 
 ## 逐拍验收
@@ -29,7 +31,7 @@
 
 - 同一份带时间戳的独立探针，两轮同一 MCU 启动号 104。CPU6 隔离、FIFO 80、锁内存，进入测试前无其他可迁移任务或有效设备 IRQ 使用 CPU6，结束后恢复临时线程亲和设置。仅使用 RK 跟随 HPM 模式，长测 60,000 拍均有有效同帧参考观测。
 - 普通 PDO 零使能，SM2 784 B、SM3 1072 B。Sync0 +255 µs、发布提前 399 µs、构建保护 600 µs；不接 CAN、不写 Profile、不改布局、不启用生产 DriverModule。固件与上一轮镜像回读一致，未烧录；未读 GPTMR 捕获数据、未做 Sync0 精度专项测试。主站 Idle、从站 PREOP 后暂停 HPM，SII 终检一致。
-- [长测原始 CSV](../../artifacts/target/pdo-sm3-wait-20261119-vgAq4b/hpm-reference-long.csv)、[长测统计](../../artifacts/target/pdo-sm3-wait-20261119-vgAq4b/long-summary.json)、[短测统计](../../artifacts/target/pdo-sm3-wait-20261119-vgAq4b/short-summary.json)。目录内同时保留探针及源文件哈希、两轮主站日志和板卡收尾核对结果。
+- 长测原始 CSV（本机 `artifacts/target/pdo-sm3-wait-20261119-vgAq4b/hpm-reference-long.csv`）、长测统计（本机 `artifacts/target/pdo-sm3-wait-20261119-vgAq4b/long-summary.json`）、短测统计（本机 `artifacts/target/pdo-sm3-wait-20261119-vgAq4b/short-summary.json`）。目录内同时保留探针及源文件哈希、两轮主站日志和板卡收尾核对结果。
 
 复核命令（`short`、`long` 均应返回 0）：
 

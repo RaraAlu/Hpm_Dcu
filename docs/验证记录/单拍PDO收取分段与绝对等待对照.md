@@ -1,5 +1,7 @@
 # 单拍 PDO：收取分段与绝对等待对照
 
+[文档索引 · PDO 数据路径与同步窗口](../文档索引.md#pdo-数据路径与同步窗口) · [当前配置与验收范围](../../README.md#当前配置与验收)
+
 2026-11-19。1 kHz 空载、CPU6、FIFO 80、锁内存、RK 跟随 HPM。两组使用同一份 RK 探针二进制与同一 HPM 镜像。A 保留原 `sleep_until`；B **仅在 +975 µs 的 SM3 收取**使用 `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)`，遇 EINTR 重试原绝对时刻。两组 SM2 仍在 0 µs 发、SM3 在 +870 µs 发，准备提前量均为 50 µs，Sync0 +255 µs，构建保护仍为 600 µs。没有改 MCU、Profile、PDO 布局或生产 DriverModule，CAN 未参与。
 
 ## 实板结果
@@ -27,6 +29,6 @@
 
 - [单拍收取](https://github.com/RaraAlu/Hpm_Dcu/blob/0511d33ce1060ecf4e0d29be1e769d2d060399d5/tests/host/ethercat_data/one_cycle_pdo.hpp)：记录等待入口及返回、首轮 receive 起止、域处理和 WKC 查询结束；若重试，分别累计三段时间并记次数。不重排或重发数据报。在 AL 查询之前从稳定的输入镜像检查序号，仅在两个 WKC 正确、输入域 COMPLETE 时记匹配时间。所有 OP 核对和原本的最终读回完成后才取验收时间，仍使用冻结的 N+1 截止。没有用提前打点把迟到算通过。未观察到有效事件用 0 表示；两个相同的非零时间戳不表示物理耗时为零。
 - [离线故障注入](https://github.com/RaraAlu/Hpm_Dcu/blob/0511d33ce1060ecf4e0d29be1e769d2d060399d5/tests/host/ethercat_data/test_one_cycle_pdo.cpp)：分别注入 40 µs 晚醒、receive 延迟、域处理延迟，三者落在对应分段，按原截止都失败，下一拍均迟发 26 µs（模型值）。另覆盖首轮 WKC 不完整后重试、无 WKC、错序号、非 OP、回显虽早但 OP 核对逾期。相关两组主机测试共 19 项通过。
-- 核对原镜像及 SII 和启动日志后，直接恢复旧停核现场时只读 SDO 未响应；预检在 OP / 计分前退出，[日志单独保留](../../artifacts/target/pdo-collect-ab-20261119-6UkBLZ/preflight-resume-sdo-failed.log)。正常复位同一镜像后，四次计分的启动编号均为 114。各组前后只读 Profile 一致；结束时 IgH Idle、从站 PREOP、HPM 恢复暂停。SII 回读一致，旧启动编号保留；未烧录、未初始化或擦除日志。
+- 核对原镜像及 SII 和启动日志后，直接恢复旧停核现场时只读 SDO 未响应；预检在 OP / 计分前退出，日志单独保留（本机 `artifacts/target/pdo-collect-ab-20261119-6UkBLZ/preflight-resume-sdo-failed.log`）。正常复位同一镜像后，四次计分的启动编号均为 114。各组前后只读 Profile 一致；结束时 IgH Idle、从站 PREOP、HPM 恢复暂停。SII 回读一致，旧启动编号保留；未烧录、未初始化或擦除日志。
 
-[A 原始 CSV](../../artifacts/target/pdo-collect-ab-20261119-6UkBLZ/legacy-long.csv) · [B 原始 CSV](../../artifacts/target/pdo-collect-ab-20261119-6UkBLZ/absolute-long.csv) · [A 分段](../../artifacts/target/pdo-collect-ab-20261119-6UkBLZ/legacy-long.json) · [B 分段及超期拍](../../artifacts/target/pdo-collect-ab-20261119-6UkBLZ/absolute-long.json)。四份 CSV 在 RK 与分析机上的 [SHA-256](../../artifacts/target/pdo-collect-ab-20261119-6UkBLZ/capture-sha256.txt) 均相符。离线复核：`python3 tests/host/ethercat_data/summarize_collect_timing.py <同名 CSV/log 的路径前缀>`；如有一拍 N+1 超期，返回非零。
+A 原始 CSV（本机 `artifacts/target/pdo-collect-ab-20261119-6UkBLZ/legacy-long.csv`） · B 原始 CSV（本机 `artifacts/target/pdo-collect-ab-20261119-6UkBLZ/absolute-long.csv`） · A 分段（本机 `artifacts/target/pdo-collect-ab-20261119-6UkBLZ/legacy-long.json`） · B 分段及超期拍（本机 `artifacts/target/pdo-collect-ab-20261119-6UkBLZ/absolute-long.json`）。四份 CSV 在 RK 与分析机上的 SHA-256（本机 `artifacts/target/pdo-collect-ab-20261119-6UkBLZ/capture-sha256.txt`） 均相符。离线复核：`python3 tests/host/ethercat_data/summarize_collect_timing.py <同名 CSV/log 的路径前缀>`；如有一拍 N+1 超期，返回非零。

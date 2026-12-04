@@ -1,5 +1,7 @@
 # 单拍 PDO：提前 50 µs 唤醒收取，30 分钟实测
 
+[文档索引 · 主站调度与耐久](../文档索引.md#主站调度与耐久) · [当前配置与验收范围](../../README.md#当前配置与验收)
+
 2026-11-19。复用[已通过 60 秒短测的独立探针](单拍PDO收取提前唤醒对照.md)，二进制 SHA-256 一致。CPU6、FIFO 80、锁内存、1 kHz，RK 跟随 HPM。SM2 在 0 µs 发、SM3 在 +870 µs 发，收取线程以 +925 µs 为唤醒目标，只等本地时钟，+975 µs 起才允许调用 IgH 接收。原有 600 µs 构建保护不变。一次连续采集，没有重跑、接续或剔除异常拍。
 
 ## 逐拍结果
@@ -26,6 +28,6 @@
 
 ## 复核与收尾
 
-- [逐拍汇总及两个历史时间窗口](../../artifacts/target/pdo-prewake50-30min-20261119-SupjqY/endurance-audit.json) · [原始逐拍 CSV](../../artifacts/target/pdo-prewake50-30min-20261119-SupjqY/hpm-reference-endurance.csv) · [29:40.084 附近逐拍明细](../../artifacts/target/pdo-prewake50-30min-20261119-SupjqY/incident-context.csv) · [独立复算计数](../../artifacts/target/pdo-prewake50-30min-20261119-SupjqY/independent-counts.json)。逐拍序号连续，无重复或补拍。1,800,000 个 1 kHz 参考时钟周期是名义 30 分钟；按 RK 单调时钟计算，计分跨度为 1,799.952 秒。
-- [探针日志](../../artifacts/target/pdo-prewake50-30min-20261119-SupjqY/hpm-reference-endurance.log) · [IgH 原始日志](../../artifacts/target/pdo-prewake50-30min-20261119-SupjqY/kernel-live.log) · [计分结束后日志](../../artifacts/target/pdo-prewake50-30min-20261119-SupjqY/kernel-after-scoring.log) · [末拍与 HPM 保护对齐](../../artifacts/target/pdo-prewake50-30min-20261119-SupjqY/exit-correlation.json) · [校验和](../../artifacts/target/pdo-prewake50-30min-20261119-SupjqY/capture-sha256.txt)。原始 CSV 和日志已核对 RK 与分析机的 SHA-256；[离线复核脚本](../../artifacts/target/pdo-prewake50-30min-20261119-SupjqY/audit_run.py)不访问台架。
+- 逐拍汇总及两个历史时间窗口（本机 `artifacts/target/pdo-prewake50-30min-20261119-SupjqY/endurance-audit.json`） · 原始逐拍 CSV（本机 `artifacts/target/pdo-prewake50-30min-20261119-SupjqY/hpm-reference-endurance.csv`） · 29:40.084 附近逐拍明细（本机 `artifacts/target/pdo-prewake50-30min-20261119-SupjqY/incident-context.csv`） · 独立复算计数（本机 `artifacts/target/pdo-prewake50-30min-20261119-SupjqY/independent-counts.json`）。逐拍序号连续，无重复或补拍。1,800,000 个 1 kHz 参考时钟周期是名义 30 分钟；按 RK 单调时钟计算，计分跨度为 1,799.952 秒。
+- 探针日志（本机 `artifacts/target/pdo-prewake50-30min-20261119-SupjqY/hpm-reference-endurance.log`） · IgH 原始日志（本机 `artifacts/target/pdo-prewake50-30min-20261119-SupjqY/kernel-live.log`） · 计分结束后日志（本机 `artifacts/target/pdo-prewake50-30min-20261119-SupjqY/kernel-after-scoring.log`） · 末拍与 HPM 保护对齐（本机 `artifacts/target/pdo-prewake50-30min-20261119-SupjqY/exit-correlation.json`） · 校验和（本机 `artifacts/target/pdo-prewake50-30min-20261119-SupjqY/capture-sha256.txt`）。原始 CSV 和日志已核对 RK 与分析机的 SHA-256；离线复核脚本（本机 `artifacts/target/pdo-prewake50-30min-20261119-SupjqY/audit_run.py`）不访问台架。
 - 没有烧录、初始化启动编号日志、接 CAN、改 MCU / Profile / PDO 或切换生产 DriverModule。镜像和保留区先回读核对，原镜像正常启动；本次 epoch 118，Profile 前后只读结果一致。结束时 IgH Idle、从站 PREOP、HPM 已暂停，SII 与备份一致，临时线程亲和性已恢复。

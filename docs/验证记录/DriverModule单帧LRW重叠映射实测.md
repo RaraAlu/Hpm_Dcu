@@ -1,5 +1,7 @@
 # DriverModule 单帧 LRW 重叠映射实测
 
+[文档索引 · PDO 数据路径与同步窗口](../文档索引.md#pdo-数据路径与同步窗口) · [当前配置与验收范围](../../README.md#当前配置与验收)
+
 2026-11-19，RK3588 / HPM。目标是每 1 ms 一帧：本帧写 SM2，同时读出帧到达前 SM3 已发布的数据。**32 拍通过，60 秒未通过。** 此次只验 EtherCAT 通信，不验 CAN 回环，也不要求回显本拍命令。
 
 | 计分窗口 | 请求拍数 | 实际返回的单帧 LRW | 返回 WKC = 3 | 结果 |
@@ -22,6 +24,6 @@
 
 ## 证据与收尾
 
-[32 拍逐帧结果](../../artifacts/target/pdo-lrw-cpu6-20261119-Gmntnrq0/32/wire.csv) · [60 秒尝试全部 361 拍](../../artifacts/target/pdo-lrw-cpu6-20261119-Gmntnrq0/60000/wire.csv) · [HPM 故障时间线](../../artifacts/target/pdo-lrw-cpu6-20261119-Gmntnrq0/fault.json) · [原生帧日志](../../artifacts/target/pdo-lrw-cpu6-20261119-Gmntnrq0/60000/native.log.gz) · [复核脚本](../../artifacts/target/pdo-lrw-cpu6-20261119-Gmntnrq0/audit_frames.py) · [实际运行二进制哈希](../../artifacts/target/pdo-lrw-cpu6-20261119-Gmntnrq0/rk-binaries.sha256)。
+32 拍逐帧结果（本机 `artifacts/target/pdo-lrw-cpu6-20261119-Gmntnrq0/32/wire.csv`） · 60 秒尝试全部 361 拍（本机 `artifacts/target/pdo-lrw-cpu6-20261119-Gmntnrq0/60000/wire.csv`） · HPM 故障时间线（本机 `artifacts/target/pdo-lrw-cpu6-20261119-Gmntnrq0/fault.json`） · 原生帧日志（本机 `artifacts/target/pdo-lrw-cpu6-20261119-Gmntnrq0/60000/native.log.gz`） · 复核脚本（本机 `artifacts/target/pdo-lrw-cpu6-20261119-Gmntnrq0/audit_frames.py`） · 实际运行二进制哈希（本机 `artifacts/target/pdo-lrw-cpu6-20261119-Gmntnrq0/rk-binaries.sha256`）。
 
 首次准备时，RT 检查只读 sysfs 和 /boot 文件，未识别 RK 内核，不产生计分帧。核对在运行的内核 UTS 标签及 `/proc/config.gz` 的 `CONFIG_PREEMPT_RT=y` 后修正检测，未关闭 RT 检查。LRW 专项及驱动执行离线测试通过；全量驱动单测中有两项旧 13 轴电流限值期望与该预设不一致（100/70 对 50/35），未修改那些限值，也未在硬件启用。实板结束主站 Idle、从站 PREOP、CPU 亲和性已还原，HPM 已暂停；镜像和 SII 回读一致。启动日志只核对、留档，未擦除或初始化。

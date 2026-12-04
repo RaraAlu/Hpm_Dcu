@@ -1,5 +1,7 @@
 # 单拍 PDO 三十分钟耐久实测
 
+[文档索引 · 主站调度与耐久](../文档索引.md#主站调度与耐久) · [当前配置与验收范围](../../README.md#当前配置与验收)
+
 2026-11-19。CPU6 独立探针计划跑 1,800,000 拍；实测到 **22:44.442（RK 单调时钟）** 因 SM2 的 WKC 降为 0 主动停止。计分 1,364,502 拍，严格 N+1 漏 9 拍；剩余 435,498 拍未执行，不算漏拍。**未跑到历史 29:45 窗口，不能认定旧故障已消失，也不能认定两次根因相同。**
 
 ## 逐拍验收
@@ -40,6 +42,6 @@
 
 - 1 kHz，RK 跟随 HPM；CPU6、FIFO 80、锁内存。SM2 784 B、SM3 1072 B；Sync0 +255 µs，SM3 在 +820 µs 开始准备、+870 µs 调用发送、+975 µs 起收取，MCU 的 600 µs 构建保护不变。启动前 CPU6 无其他可运行用户线程或可迁移设备 IRQ；临时亲和性已恢复。
 - 仅独立探针启用耐久记录：孤立无效回显计失败而不重发；SM2 WKC 异常、丢参考样本、从站不在 OP、未发出 SM3 或连续三次未按时确认则硬停。没有切生产 DriverModule；未接 CAN、未写 Profile、未改 PDO 布局。镜像和保留区在复位前已核对，未烧录；终态 IgH Idle、从站 PREOP、HPM 已暂停。SII 终检一致，启动日志保留，Profile 前后只读快照一致。
-- [逐拍汇总](../../artifacts/target/pdo-cpu6-prepare50-30min-20261119-6XioH2/summary.json) · [9 个未通过样本](../../artifacts/target/pdo-cpu6-prepare50-30min-20261119-6XioH2/misses.csv) · [主从联合故障快照](../../artifacts/target/pdo-cpu6-prepare50-30min-20261119-6XioH2/fault-window.json) · [时间标记与 IgH 原始日志](../../artifacts/target/pdo-cpu6-prepare50-30min-20261119-6XioH2/kernel-live.log) · [完整逐拍 CSV](../../artifacts/target/pdo-cpu6-prepare50-30min-20261119-6XioH2/hpm-reference-endurance.csv) · [历史 29:45 故障分析](2026-11-19-长测同步错误离线定位.md)。
+- 逐拍汇总（本机 `artifacts/target/pdo-cpu6-prepare50-30min-20261119-6XioH2/summary.json`） · 9 个未通过样本（本机 `artifacts/target/pdo-cpu6-prepare50-30min-20261119-6XioH2/misses.csv`） · 主从联合故障快照（本机 `artifacts/target/pdo-cpu6-prepare50-30min-20261119-6XioH2/fault-window.json`） · 时间标记与 IgH 原始日志（本机 `artifacts/target/pdo-cpu6-prepare50-30min-20261119-6XioH2/kernel-live.log`） · 完整逐拍 CSV（本机 `artifacts/target/pdo-cpu6-prepare50-30min-20261119-6XioH2/hpm-reference-endurance.csv`） · [历史 29:45 故障分析](2026-11-19-长测同步错误离线定位.md)。
 
 复核：`python3 tests/host/ethercat_data/summarize_pdo_endurance.py artifacts/target/pdo-cpu6-prepare50-30min-20261119-6XioH2`（本次验收失败，应返回 1）；`python3 artifacts/target/pdo-cpu6-prepare50-30min-20261119-6XioH2/fault_window.py` 重建末段对齐证据。

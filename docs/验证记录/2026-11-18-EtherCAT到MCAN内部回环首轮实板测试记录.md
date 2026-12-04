@@ -1,5 +1,7 @@
 # EtherCAT 到 MCAN 内部回环首轮实板测试记录
 
+[文档索引 · 验证记录](../文档索引.md#验证记录) · [当前配置与验收范围](../../README.md#当前配置与验收)
+
 日期：2026-11-18。**EtherCAT RxPDO → MCAN0 内部收发 → EtherCAT TxPDO 的独立诊断通路通过首轮实板验证。** 电机动力已隔离，未连接 CAN 业务节点；RK3588 专用口仅连接本测试板，只启用 `DriverModule`。
 
 | 步骤 | 实测结果 |
@@ -15,6 +17,6 @@
 
 ## 原始证据
 
-- [冻结 ELF](../../artifacts/target/20261118T081044.743581Z/image.elf)、[镜像范围](../../artifacts/target/20261118T081044.743581Z/image-check.json)、[保护下载](../../artifacts/target/20261118T081044.743581Z/openocd-session.log)。
-- [IgH 预检](../../artifacts/target/20261118T081044.743581Z/rk3588-igh-before.log)、[SDO 只读](../../artifacts/target/20261118T081044.743581Z/driver-ethercat-mcan-sdo.log)、[PDO 往返](../../artifacts/target/20261118T081044.743581Z/driver-ethercat-mcan-pdo.log)、[IgH 收尾](../../artifacts/target/20261118T081044.743581Z/rk3588-igh-after.log)。
-- [MCAN 与 AL 寄存器记录](../../artifacts/target/20261118T081044.743581Z/ethercat-mcan-gdb.log)、[复位前保留区](../../artifacts/target/20261118T081044.743581Z/retained-eeprom.bin)、[测试后保留区](../../artifacts/target/20261118T081044.743581Z/retained-eeprom-after-mcan.bin)。
+- 冻结 ELF（本机 `artifacts/target/20261118T081044.743581Z/image.elf`）、镜像范围（本机 `artifacts/target/20261118T081044.743581Z/image-check.json`）、保护下载（本机 `artifacts/target/20261118T081044.743581Z/openocd-session.log`）。
+- IgH 预检（本机 `artifacts/target/20261118T081044.743581Z/rk3588-igh-before.log`）、SDO 只读（本机 `artifacts/target/20261118T081044.743581Z/driver-ethercat-mcan-sdo.log`）、PDO 往返（本机 `artifacts/target/20261118T081044.743581Z/driver-ethercat-mcan-pdo.log`）、IgH 收尾（本机 `artifacts/target/20261118T081044.743581Z/rk3588-igh-after.log`）。
+- MCAN 与 AL 寄存器记录（本机 `artifacts/target/20261118T081044.743581Z/ethercat-mcan-gdb.log`）、复位前保留区（本机 `artifacts/target/20261118T081044.743581Z/retained-eeprom.bin`）、测试后保留区（本机 `artifacts/target/20261118T081044.743581Z/retained-eeprom-after-mcan.bin`）。

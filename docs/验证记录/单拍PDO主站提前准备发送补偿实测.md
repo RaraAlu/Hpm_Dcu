@@ -1,5 +1,7 @@
 # 单拍 PDO：提前准备、定相位发送实测
 
+[文档索引 · 主站调度与耐久](../文档索引.md#主站调度与耐久) · [当前配置与验收范围](../../README.md#当前配置与验收)
+
 2026-11-19。接续[SM3 等待返回复测](单拍PDO主站SM3等待返回复测.md)，在 CPU6 的独立探针上验证软件能否吸收唤醒抖动。**短测 32/32 通过后，长测 60,000/60,000 拍均在 N+1 截止前取得同序号反馈。SM3 发送调用相对原 +870 µs 目标的最大偏差从 18.807 µs 降到 0.549 µs。**
 
 ## 补偿方式
@@ -30,7 +32,7 @@ CSV 中 `sm3_wait_return_ns` 是 +820 µs 等待返回的用户态时间，`sm3_
 
 - CPU6、FIFO 80、锁内存，启动前核对线程和设备 IRQ 避开 CPU6，结束后恢复临时亲和设置。两次测试共用同一次 MCU 启动（编号 106），参考时钟均为 HPM。
 - 读回核对上一轮 MCU 镜像，未烧录；不接 CAN、不写 Profile、不调整 +255 µs Sync0、399 µs 发布提前量、600 µs 构建保护或 PDO 布局，不切生产 DriverModule，也未专项测 Sync0。最终主站 Idle、从站 PREOP，HPM 暂停；SII 终检一致。IgH 在测试退出、释放主站后有 SAFEOP + ERROR 提示，未计作运行中漏拍。
-- [32 拍结果](../../artifacts/target/pdo-sm3-prepare50-20261119-SofY6v/short-summary.json)、[60 秒逐拍 CSV](../../artifacts/target/pdo-sm3-prepare50-20261119-SofY6v/hpm-reference-long.csv)、[60 秒验收与分段](../../artifacts/target/pdo-sm3-prepare50-20261119-SofY6v/long-summary.json)、[两轮统计](../../artifacts/target/pdo-sm3-prepare50-20261119-SofY6v/comparison.json)。
+- 32 拍结果（本机 `artifacts/target/pdo-sm3-prepare50-20261119-SofY6v/short-summary.json`）、60 秒逐拍 CSV（本机 `artifacts/target/pdo-sm3-prepare50-20261119-SofY6v/hpm-reference-long.csv`）、60 秒验收与分段（本机 `artifacts/target/pdo-sm3-prepare50-20261119-SofY6v/long-summary.json`）、两轮统计（本机 `artifacts/target/pdo-sm3-prepare50-20261119-SofY6v/comparison.json`）。
 
 相同发送相位的后续耐久结果见[单拍 PDO 三十分钟耐久实测](单拍PDO三十分钟耐久实测.md)；60 秒通过不代表三十分钟零漏拍。
 

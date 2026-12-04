@@ -1,5 +1,7 @@
 # 单帧 LRW 的 DC Sync0 相位窗口
 
+[文档索引 · PDO 数据路径与同步窗口](../文档索引.md#pdo-数据路径与同步窗口) · [当前配置与验收范围](../../README.md#当前配置与验收)
+
 2026-11-19，HPM / RK3588。验收配置为 1 kHz、单个 1072 B LRW（SM2 下行 784 B、SM3 上行 1072 B，逻辑地址重叠），只启用 DriverModule，CPU6、FIFO 80、锁内存、RK 跟随 HPM。不接 CAN，不以回包或命令回显验收。固件、Profile、PDO 布局、600 µs 构建预算不变；板卡原诊断镜像的发布提前量仍为 399 µs。
 
 ## 离线定窗口
@@ -48,7 +50,7 @@ HPM 的提交和发布详细时间戳只留末尾 128 项，不能把样本最�
 
 ## 证据与复现
 
-- 离线窗口：见 [计算结果](../../artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/offline-window.json) 和 [对齐表](../../artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/previous-tx-rx.csv)。
-- 32 拍：[逐拍收发](../../artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/32/cycles.csv)、[配对预算](../../artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/32/hpm-rx-tx-budget.csv)、[门槛结果](../../artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/32/phase-audit.json)。
-- 60 秒：[全程逐拍收发](../../artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/60000/cycles.csv)、[HPM 尾段配对](../../artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/60000/hpm-rx-tx-budget.csv)、[复核结果](../../artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/60000/phase-audit.json)。
+- 离线窗口：见 计算结果（本机 `artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/offline-window.json`） 和 对齐表（本机 `artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/previous-tx-rx.csv`）。
+- 32 拍：逐拍收发（本机 `artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/32/cycles.csv`）、配对预算（本机 `artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/32/hpm-rx-tx-budget.csv`）、门槛结果（本机 `artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/32/phase-audit.json`）。
+- 60 秒：全程逐拍收发（本机 `artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/60000/cycles.csv`）、HPM 尾段配对（本机 `artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/60000/hpm-rx-tx-budget.csv`）、复核结果（本机 `artifacts/target/pdo-lrw-sync0-window-20261119-bWE41p99/60000/phase-audit.json`）。
 - 主站明确选择 `dcu.sync: sync0` 和 `dcu.sync0_phase_us: 375`。默认配置不变；无轴零使能，未改部署服务。

@@ -1,5 +1,7 @@
 # DriverModule 单帧 LRW：关闭十六进制打印复测
 
+[文档索引 · PDO 数据路径与同步窗口](../文档索引.md#pdo-数据路径与同步窗口) · [当前配置与验收范围](../../README.md#当前配置与验收)
+
 2026-11-19，RK3588 / HPM。仅关闭[上轮重叠映射实板测试](DriverModule单帧LRW重叠映射实测.md)中 DriverModule 自动开启的 IgH 网卡逐帧十六进制打印，保留物理收发帧/字节计数、WKC、OP 采样和所有原有停止条件。**32 拍门槛未通过，第 31 拍退出，未开 60 秒组，也没有补拍或重跑。**
 
 ## 计分结果
@@ -33,10 +35,10 @@
 
 RK 以帧首参考时刻控制发帧相位（目标 37 µs），配置 Sync0 相位为 +255 µs。两者并不测量 HPM 应用槽何时可见。30 个对齐样本中，SM2 事件到目标边沿有 123～127 µs，而事件到提交完成打点用去 132～133 µs；其中 10 个样本连 ESC 读取结束都已越过目标边沿，不能只归咎于提交后的调试打点。
 
-HPM 的 [原子发布](../../firmware/app/cycle/pdo_pipeline.c#L88) 与 Sync0 取槽有明确先后，多个完整写入会由最新槽替换之前待取的槽。使用原项目的 `pdo_pipeline.c` 进行[最小离线回放](../../artifacts/target/pdo-lrw-nohex-20261119-NiIOTYV3/ready_order_replay.c)，按计分末段观测到的先后关系，目标序号 2783 / 2784 / 2785 实际取到 2782 / 2784 / 空，故障位为 1。仅将这三次原子发布放到各自目标边沿前，取得 2783 / 2784 / 2785，故障位为 0。该对照复现的是事件顺序，不是声称已测得原子指令的耗时或验证了新的相位值。现有 PDO 槽的 13 个离线测试通过；本次未改发帧相位、MCU 取槽规则或故障保护。
+HPM 的 [原子发布](../../firmware/app/cycle/pdo_pipeline.c#L88) 与 Sync0 取槽有明确先后，多个完整写入会由最新槽替换之前待取的槽。使用原项目的 `pdo_pipeline.c` 进行最小离线回放（本机 `artifacts/target/pdo-lrw-nohex-20261119-NiIOTYV3/ready_order_replay.c`），按计分末段观测到的先后关系，目标序号 2783 / 2784 / 2785 实际取到 2782 / 2784 / 空，故障位为 1。仅将这三次原子发布放到各自目标边沿前，取得 2783 / 2784 / 2785，故障位为 0。该对照复现的是事件顺序，不是声称已测得原子指令的耗时或验证了新的相位值。现有 PDO 槽的 13 个离线测试通过；本次未改发帧相位、MCU 取槽规则或故障保护。
 
 ## 证据
 
-[RK 逐拍计数](../../artifacts/target/pdo-lrw-nohex-20261119-NiIOTYV3/32/cycles.csv) · [独立计数核对](../../artifacts/target/pdo-lrw-nohex-20261119-NiIOTYV3/32/counter-audit.json) · [HPM 逐拍提交余量](../../artifacts/target/pdo-lrw-nohex-20261119-NiIOTYV3/32/hpm-margin.csv) · [故障点](../../artifacts/target/pdo-lrw-nohex-20261119-NiIOTYV3/32/hpm-margin.json) · [内核日志](../../artifacts/target/pdo-lrw-nohex-20261119-NiIOTYV3/32/native.log.gz) · [RK 侧改动](../../artifacts/target/pdo-lrw-nohex-20261119-NiIOTYV3/no-hex.patch)。
+RK 逐拍计数（本机 `artifacts/target/pdo-lrw-nohex-20261119-NiIOTYV3/32/cycles.csv`） · 独立计数核对（本机 `artifacts/target/pdo-lrw-nohex-20261119-NiIOTYV3/32/counter-audit.json`） · HPM 逐拍提交余量（本机 `artifacts/target/pdo-lrw-nohex-20261119-NiIOTYV3/32/hpm-margin.csv`） · 故障点（本机 `artifacts/target/pdo-lrw-nohex-20261119-NiIOTYV3/32/hpm-margin.json`） · 内核日志（本机 `artifacts/target/pdo-lrw-nohex-20261119-NiIOTYV3/32/native.log.gz`） · RK 侧改动（本机 `artifacts/target/pdo-lrw-nohex-20261119-NiIOTYV3/no-hex.patch`）。
 
 RK 侧 Release 构建和 LRW 专项测试通过。未烧录，未写配置 SDO，未改 Profile、PDO 布局、MCU 或 600 µs 截止保护。测试前后只读 Profile 一致、启动编号均为 122；退出后主站 Idle、从站 PREOP，CPU 掩码已还原，HPM 已暂停。镜像和 SII 前后回读一致。

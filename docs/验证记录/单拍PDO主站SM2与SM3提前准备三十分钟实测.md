@@ -1,5 +1,7 @@
 # 单拍 PDO：主站 SM2 与 SM3 提前准备的三十分钟实测
 
+[文档索引 · 主站调度与耐久](../文档索引.md#主站调度与耐久) · [当前配置与验收范围](../../README.md#当前配置与验收)
+
 2026-11-19。沿用[已通过 60 秒短测的 B 探针](单拍PDO主站SM2提前准备与分段计时.md)，计划连续 1,800,000 拍。本次**未通过**：计分窗口到 RK 单调时钟 **29:40.084** 时，SM2 写域 WKC 降为 0，按原保护退出。实测 1,780,097 拍，N+1 按时通过 1,780,090 拍，失败 7 拍；另有 19,903 拍未执行，不算漏拍。没有重启或拼接样本。
 
 ## 三项验收
@@ -13,7 +15,7 @@
 - **N+1：**5 拍 WKC 1/1 且回显序号正确，但观察超过冻结截止；末尾另有 2 拍回显为 0，最后一拍同时为 WKC 0/1。所有其他拍 WKC 均为 1/1。最小截止余量 **−27.542 µs**；仅计按时通过拍时为 +2.374 µs。主站逐拍采到的 AL 缓存均为 OP，不等于从站保护没有动作。
 - **发送：**两个目标均无提前调用。SM2 的 **5 次晚超 1 µs 全部紧接上一拍回显超期**；并非本拍入队后又睡眠造成。表中发送是用户态调用打点，不是 MAC 物理上线时刻。
 - **反馈节拍：**表中有效回显要求相邻命令序号均匹配、WKC 1/1 且采到 OP；正确但读晚的样本也计入间隔，不跨无效样本。若只看相邻两拍都按时通过的间隔，则为 1,780,085 个，P99.9 2.500 µs、最大 13.344 µs、超出 ±1 µs 共 18,349 个。不能把后者当作包含迟到样本的全程结果。
-- [上轮原路径 A 长测](../../artifacts/target/pdo-sm2-split-20261119-vA29zJ/tail-at0/endurance-sm2.json)的 SM2 调用 P99.9 为 7.418 µs，本轮为 0.291 µs；但降低常见发送偏差并没有消除上一拍读晚导致的下一拍迟发。
+- 上轮原路径 A 长测（本机 `artifacts/target/pdo-sm2-split-20261119-vA29zJ/tail-at0/endurance-sm2.json`）的 SM2 调用 P99.9 为 7.418 µs，本轮为 0.291 µs；但降低常见发送偏差并没有消除上一拍读晚导致的下一拍迟发。
 
 ## 停测因果
 
@@ -31,4 +33,4 @@
 
 CPU6、FIFO 80、锁内存、1 kHz、RK 跟随 HPM；启动前无其他可运行用户线程或可迁移设备 IRQ 指向 CPU6。SM2/SM3 均最多提前 50 µs 准备，SM2 在 0 µs、SM3 在 +870 µs 发送；Sync0 +255 µs，600 µs 构建保护不变。使用上一轮同一 RK 二进制、同一 HPM 镜像，无重新编译或烧录，未接 CAN、未改 Profile/PDO、未切生产 DriverModule。SII 与启动日志已备份，SII 终检一致；本轮启动编号 112，Profile 前后只读快照一致。收尾 IgH Idle、从站 PREOP、HPM 已暂停，临时线程亲和性已恢复。
 
-[逐拍验收](../../artifacts/target/pdo-sm2-early-30min-20261119-niSm0f/n-plus-one.json) · [SM2 分段统计](../../artifacts/target/pdo-sm2-early-30min-20261119-niSm0f/sm2-summary.json) · [含迟到回显的节拍统计](../../artifacts/target/pdo-sm2-early-30min-20261119-niSm0f/all-feedback.json) · [7 个失败样本](../../artifacts/target/pdo-sm2-early-30min-20261119-niSm0f/misses.csv) · [末三拍主从对齐](../../artifacts/target/pdo-sm2-early-30min-20261119-niSm0f/fault-window.json) · [IgH 原始日志](../../artifacts/target/pdo-sm2-early-30min-20261119-niSm0f/kernel-live.log) · [原始 CSV](../../artifacts/target/pdo-sm2-early-30min-20261119-niSm0f/hpm-reference-endurance.csv)。原始 CSV 和内核日志已核对 RK 与分析机的 SHA-256。
+逐拍验收（本机 `artifacts/target/pdo-sm2-early-30min-20261119-niSm0f/n-plus-one.json`） · SM2 分段统计（本机 `artifacts/target/pdo-sm2-early-30min-20261119-niSm0f/sm2-summary.json`） · 含迟到回显的节拍统计（本机 `artifacts/target/pdo-sm2-early-30min-20261119-niSm0f/all-feedback.json`） · 7 个失败样本（本机 `artifacts/target/pdo-sm2-early-30min-20261119-niSm0f/misses.csv`） · 末三拍主从对齐（本机 `artifacts/target/pdo-sm2-early-30min-20261119-niSm0f/fault-window.json`） · IgH 原始日志（本机 `artifacts/target/pdo-sm2-early-30min-20261119-niSm0f/kernel-live.log`） · 原始 CSV（本机 `artifacts/target/pdo-sm2-early-30min-20261119-niSm0f/hpm-reference-endurance.csv`）。原始 CSV 和内核日志已核对 RK 与分析机的 SHA-256。

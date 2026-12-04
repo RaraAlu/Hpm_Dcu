@@ -1,5 +1,7 @@
 # 单拍 PDO：SM2 提前准备与发送分段计时
 
+[文档索引 · 主站调度与耐久](../文档索引.md#主站调度与耐久) · [当前配置与验收范围](../../README.md#当前配置与验收)
+
 2026-11-19。只改 RK3588 独立零使能探针。A 在第 N 拍起点醒来、准备并发送 SM2；B 在前一拍 SM3 核对完毕后提前准备，等到 N 拍起点才发送。两组均为 CPU6、FIFO 80、锁内存、1 kHz，RK 跟随同一 HPM。SM2 784 B、SM3 1072 B、Sync0 +255 µs、SM3 的 +820/+870/+975 µs 以及 MCU 的 600 µs 构建保护均不变。
 
 ## 测量口径
@@ -10,7 +12,7 @@
 
 ## 短测结果
 
-各组 32/32 通过后才测 60 秒。下表两列各 60,000 拍，所有拍 WKC 1/1、主站采到 OP、同帧 HPM 参考有效，N+1 均读到 N。A 的第一次 60 秒启动在进入 OP 前终止，没有计分样本；保留[启动日志](../../artifacts/target/pdo-sm2-split-20261119-vA29zJ/at0/hpm-reference-long-warmup-failed.log)，没有拼接数据。表中 A 为同一二进制随后独立完成的连续 60 秒。
+各组 32/32 通过后才测 60 秒。下表两列各 60,000 拍，所有拍 WKC 1/1、主站采到 OP、同帧 HPM 参考有效，N+1 均读到 N。A 的第一次 60 秒启动在进入 OP 前终止，没有计分样本；保留启动日志（本机 `artifacts/target/pdo-sm2-split-20261119-vA29zJ/at0/hpm-reference-long-warmup-failed.log`），没有拼接数据。表中 A 为同一二进制随后独立完成的连续 60 秒。
 
 | 指标 | A：在 0 µs 唤醒 | B：提前准备、0 µs 发送 |
 | --- | ---: | ---: |
@@ -26,7 +28,7 @@ A 最慢的命令 33040：等待返回晚 10.153 µs，准备 0.583 µs，入队
 
 ## 历史尖峰
 
-[此前的命令 1364947](单拍PDO三十分钟耐久实测.md) 在 +62.831 µs 才进入 SM2 发送调用；其前一拍的有效反馈距本拍起点还有 18.254 µs。这是那批 1,364,502 拍中[唯一达到 50 µs 的调用](../../artifacts/target/pdo-sm2-split-20261119-vA29zJ/prior-incident.json)。可以排除「前一拍反馈本身观察得比本拍起点还晚」，但那次没有 SM2 等待返回、准备完成、入队完成时间戳，不能用本次其他拍的分段数值倒填。
+[此前的命令 1364947](单拍PDO三十分钟耐久实测.md) 在 +62.831 µs 才进入 SM2 发送调用；其前一拍的有效反馈距本拍起点还有 18.254 µs。这是那批 1,364,502 拍中唯一达到 50 µs 的调用（本机 `artifacts/target/pdo-sm2-split-20261119-vA29zJ/prior-incident.json`）。可以排除「前一拍反馈本身观察得比本拍起点还晚」，但那次没有 SM2 等待返回、准备完成、入队完成时间戳，不能用本次其他拍的分段数值倒填。
 
 ## 原路径三十分钟捕捉
 
@@ -39,10 +41,10 @@ A 最慢的命令 33040：等待返回晚 10.153 µs，准备 0.583 µs，入队
 
 全程准备的最大耗时为 1.167 µs，入队最大为 2.042 µs。新证据支持优先查唤醒返回和上一拍占用，而不支持把旧尖峰归咎于常规组包或入队。它不能区分旧故障时的调度、抢占或某次异常 ioctl，也不能证明把发送相位稳定下来就消除了回显超期。
 
-本轮原路径 1,800,000 拍均得到同序号、OP、WKC 1/1，有 **5 拍**在 N+1 截止后才观察到，所以验收是 1,799,995/1,800,000，而不是零漏拍。最小截止余量 −17.851 µs；29:40–29:50 的 10,000 拍全部通过，计分期间 IgH 未记录退 OP 或同步错误。退出后的 SAFEOP 提示另记。见[原路径长测分段](../../artifacts/target/pdo-sm2-split-20261119-vA29zJ/tail-at0/endurance-sm2.json)、[逐拍验收](../../artifacts/target/pdo-sm2-split-20261119-vA29zJ/tail-at0/endurance-n-plus-one.json)和[五拍迟到明细](../../artifacts/target/pdo-sm2-split-20261119-vA29zJ/tail-at0/misses.csv)。
+本轮原路径 1,800,000 拍均得到同序号、OP、WKC 1/1，有 **5 拍**在 N+1 截止后才观察到，所以验收是 1,799,995/1,800,000，而不是零漏拍。最小截止余量 −17.851 µs；29:40–29:50 的 10,000 拍全部通过，计分期间 IgH 未记录退 OP 或同步错误。退出后的 SAFEOP 提示另记。见原路径长测分段（本机 `artifacts/target/pdo-sm2-split-20261119-vA29zJ/tail-at0/endurance-sm2.json`）、逐拍验收（本机 `artifacts/target/pdo-sm2-split-20261119-vA29zJ/tail-at0/endurance-n-plus-one.json`）和五拍迟到明细（本机 `artifacts/target/pdo-sm2-split-20261119-vA29zJ/tail-at0/misses.csv`）。
 
 ## 台架边界
 
 此次未接 CAN、未写 Profile、未改 PDO 布局、不切换生产 DriverModule；HPM 同一原镜像读回核对后运行，未烧录。所有计分组同一启动编号 110；结束时 IgH Idle、从站 PREOP、CPU 临时亲和性已恢复，HPM 已暂停，SII 保留区复核一致。各组原始 CSV 在 RK 和分析机上的 SHA-256 相符。
 
-离线复核：`python3 tests/host/ethercat_data/summarize_sm2_send.py <日志和 CSV 的同名路径前缀>`。短测原始记录及汇总：[A 逐拍](../../artifacts/target/pdo-sm2-split-20261119-vA29zJ/at0/hpm-reference-long.csv)、[A 分段](../../artifacts/target/pdo-sm2-split-20261119-vA29zJ/at0/long-sm2.json)、[B 逐拍](../../artifacts/target/pdo-sm2-split-20261119-vA29zJ/early/hpm-reference-long.csv)、[B 分段](../../artifacts/target/pdo-sm2-split-20261119-vA29zJ/early/long-sm2.json)。
+离线复核：`python3 tests/host/ethercat_data/summarize_sm2_send.py <日志和 CSV 的同名路径前缀>`。短测原始记录及汇总：A 逐拍（本机 `artifacts/target/pdo-sm2-split-20261119-vA29zJ/at0/hpm-reference-long.csv`）、A 分段（本机 `artifacts/target/pdo-sm2-split-20261119-vA29zJ/at0/long-sm2.json`）、B 逐拍（本机 `artifacts/target/pdo-sm2-split-20261119-vA29zJ/early/hpm-reference-long.csv`）、B 分段（本机 `artifacts/target/pdo-sm2-split-20261119-vA29zJ/early/long-sm2.json`）。
