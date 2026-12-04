@@ -150,7 +150,9 @@ def tcl_quote(value):
 
 
 def transaction_script(elf, board, backup=None, flash=False, server=False, backup_before_reset=False,
-                       inspect_live=False):
+                       inspect_live=False, reset_run=False):
+    if reset_run and (not flash or server):
+        raise ValueError("--reset-run requires a standalone flash operation")
     if inspect_live:
         if not server or flash or backup_before_reset:
             raise ValueError("--inspect-live requires a non-programming debug server")
@@ -193,7 +195,7 @@ def transaction_script(elf, board, backup=None, flash=False, server=False, backu
     else:
         # Do not debug current symbols against a different image in Flash.
         lines.append(f"verify_image {tcl_quote(elf)}")
-    lines.append("reset halt")
+    lines.append("reset run" if reset_run else "reset halt")
     if server:
         lines.append('echo "DCU_DEBUG_READY"')
     else:
@@ -227,7 +229,8 @@ def target_operation(args):
     script = directory / "transaction.cfg"
     script.write_text(transaction_script(snapshot, board, backup, flashing, args.action == "debug-server",
                                          backup_before_reset=backup_before_reset,
-                                         inspect_live=getattr(args, "inspect_live", False)))
+                                         inspect_live=getattr(args, "inspect_live", False),
+                                         reset_run=getattr(args, "reset_run", False)))
     (directory / "image-check.json").write_text(json.dumps(report, indent=2) + "\n")
     environment = os.environ.copy()
     environment.update({
@@ -243,7 +246,10 @@ def target_operation(args):
         os.execve(str(OPENOCD), command, environment)
     command.extend(["-l", str(directory / "openocd.log")])
     run(command, env=environment, timeout=180)
-    print("Completed. No resume command was issued; keep motor power isolated.")
+    if getattr(args, "reset_run", False):
+        print("Flash verified; reset run completed. Keep motor power isolated.")
+    else:
+        print("Completed. No resume command was issued; keep motor power isolated.")
 
 
 def main(argv=None):
@@ -260,6 +266,8 @@ def main(argv=None):
             command.add_argument("--confirm-target", default=os.environ.get("DCU_TARGET_CONFIRM", ""))
             command.add_argument("--skip-build", action="store_true")
             if action == "flash":
+                command.add_argument("--reset-run", action="store_true",
+                                     help="Reset and run after firmware and retained-data verification")
                 command.add_argument("--archived-image", nargs=2, metavar=("ELF", "SHA256"),
                                      help="Program a hash-pinned archived ELF instead of building a new image")
             if action in ("flash", "debug-server"):
