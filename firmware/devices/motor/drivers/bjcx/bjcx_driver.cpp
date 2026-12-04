@@ -7,6 +7,14 @@
 namespace dcu::motor {
 namespace {
 constexpr uint32_t status_fields = Position | Velocity | Current | MotorTemperature | MosTemperature;
+// PDO 刚度单位为 0.01，阻尼单位为 0.001；BJCX 的两项 CAN 增益均按 0.1 四舍五入。
+constexpr uint16_t kp_wire(uint16_t centi) { return (uint32_t{centi} + 5U) / 10U; }
+constexpr uint16_t kd_wire(uint16_t milli) { return (uint32_t{milli} + 50U) / 100U; }
+static_assert(kp_wire(15000) == 1500 && kd_wire(5000) == 50);
+static_assert(kp_wire(10000) == 1000 && kd_wire(3000) == 30);
+static_assert(kp_wire(0) == 0 && kd_wire(0) == 0 && kd_wire(300) == 3);
+static_assert(kp_wire(4) == 0 && kp_wire(5) == 1 && kd_wire(49) == 0 && kd_wire(50) == 1);
+static_assert(kp_wire(UINT16_MAX) == 6554 && kd_wire(UINT16_MAX) == 655);
 constexpr uint32_t stop_quiet_ms = 110; // CiH408 specifies a 100 ms receive watchdog.
 }
 
@@ -84,13 +92,11 @@ Result BjcxMotorDriver::encode(const Command &command, CanFrame &frame) const no
     if (command.mode != ControlMode::Impedance || command.reserved_flags || command.current_cA ||
         command.current_limit_dA || (command.control_bits & ~(Arm | StartMotion))) return Result::InvalidCommand;
     bjcx::MitWireCommand wire{};
-    // 20260409 uses whole gains and whole N.m, unlike the 20260317 variant.
-    // Quantize toward zero so the wire command never exceeds the configured limit.
     constexpr double pi = 3.14159265358979323846;
     wire.position_deg = static_cast<float>(command.position_urad * (180.0 / (1e6 * pi)));
     wire.velocity_rpm = static_cast<float>(command.velocity_urad_s * (30.0 / (1e6 * pi)));
-    wire.kp_raw = command.kp_centi / 100;
-    wire.kd_raw = command.kd_milli / 1000;
+    wire.kp_raw = kp_wire(command.kp_centi);
+    wire.kd_raw = kd_wire(command.kd_milli);
     const auto raw = command.torque_mNm / 1000;
     if (raw < INT16_MIN || raw > INT16_MAX) return Result::InvalidCommand;
     wire.feedforward_raw = static_cast<int16_t>(raw);

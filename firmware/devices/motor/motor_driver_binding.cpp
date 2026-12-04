@@ -44,7 +44,7 @@ bool validate_motor_configuration(const MotorConfiguration &config, uint8_t form
         return known_motor_model(config.protocol, config.type) &&
             (config.model_profile_id == 0 ||
              (config.model_profile_id == bjcx_config::coe_encoding_id && !config.neutral_mit_only &&
-              config.bjcx_mit_revision == 20260409)) &&
+              config.bjcx_mit_revision == 0x00010007U)) &&
             format == 1 && !config.power_query_period_ms &&
             BjcxMotorDriver::validate(config.route.can_id, config.status_poll_period_ms,
                                       config.status_reply_timeout_ms, config.neutral_mit_only);
