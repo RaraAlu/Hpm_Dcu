@@ -1397,7 +1397,9 @@ bool withdraw_missing_feedback(uint32_t missing, Publication &snapshot)
 { return application.withdraw_missing_feedback(missing, snapshot); }
 void finish_feedback_withdrawal() { application.finish_feedback_withdrawal(); }
 ProbeCounts probe_counts() { return application.probe_counts(); }
-bool reset_idle_board(uint64_t boot) { return application.reset_idle_board(boot); }
+bool clear_idle_board_faults() { return application.clear_idle_board_faults(); }
+bool reset_idle_board(uint64_t boot)
+{ return boot && boot == application.readiness().boot_id && clear_idle_board_faults(); }
 profile_update::Policy profile_policy() { return application.profile_policy(); }
 bool apply_profile_policy(uint32_t profile, uint32_t base, uint32_t revision, const profile_update::Policy &policy)
 { return application.apply_profile_policy(profile, base, revision, policy); }

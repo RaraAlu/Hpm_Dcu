@@ -12,6 +12,7 @@ extern "C" {
 /* Returns false only while a staged PDO still awaits processing. */
 bool motor_control_process(uint32_t now_us);
 void motor_control_operational(bool operational);
+void motor_control_clear_startup_board_faults(void);
 void motor_control_discard_profile(void);
 void motor_control_cycle_fault(void);
 void motor_control_raw_link_lost(void);

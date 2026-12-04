@@ -247,6 +247,11 @@ void motor_control_operational(bool operational)
     if (!operational || previous_owner != application::owner()) publish_owner();
 }
 
+void motor_control_clear_startup_board_faults(void)
+{
+    (void)application::clear_idle_board_faults();
+}
+
 void motor_control_cycle_fault(void)
 {
     new (&input) adapter::detail::InputState{};

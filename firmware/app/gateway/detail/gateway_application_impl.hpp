@@ -49,7 +49,7 @@ public:
     bool request_motor_grant(uint32_t request);
     GrantStatus motor_grant_status();
     ProbeCounts probe_counts() const { return grant_.counts; }
-    bool reset_idle_board(uint64_t boot);
+    bool clear_idle_board_faults();
     bool initialize(const Configuration &profile, const CyclicCanObserver *observer = nullptr);
     ChannelConfiguration channel_configuration(unsigned bus) const {
         return bus < DCU_DEVICE_CAN_BUS_COUNT ? state_.channels[bus] : ChannelConfiguration{};

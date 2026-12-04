@@ -5,6 +5,8 @@ extern "C" uint32_t dcu_motor_probe_tick(bool enabled);
 namespace dcu::app::gateway_application::detail {
 namespace {
 constexpr uint32_t reply_ms = 5, online_ms = 40, drain_ms = 20, startup_ms = 10000;
+// 命令租约超时 0x04 和无效 PDO／周期故障 0x40 是可恢复的板级锁存。
+constexpr uint16_t idle_board_fault_mask = 0x44U;
 // 从首次使能到周期控制接管须短于 BJCX 的 100 ms 静默停机期限。
 constexpr uint32_t enabled_startup_ms = 80;
 enum class ProbeAction { Wait, Enable, Mit };
@@ -79,15 +81,18 @@ bool GatewayApplication::grant_matches(const BoardCommand &command) const
         command.boot_low == uint32_t(s.boot) && command.boot_high == uint32_t(s.boot >> 32);
 }
 
-bool GatewayApplication::reset_idle_board(uint64_t boot)
+bool GatewayApplication::clear_idle_board_faults()
 {
-    if (!boot || boot != readiness().boot_id || !preop_access_allowed() || raw_only(state_.mode) ||
+    if (!preop_access_allowed() || raw_only(state_.mode) ||
         grant_.status.state != GrantState::Denied || layout_.switching() || layout_.topology ||
-        motor_grant_status().faults || (state_.board_fault & ~0x44U)) return false;
-    for (unsigned c = 0; c < DCU_DEVICE_CAN_BUS_COUNT; ++c)
-        if (state_.channels[c].enabled && (state_.bus_fault[c] || dcu_can_pending(c, DCU_CAN_DEVICE_ANY) ||
-            dcu_can_is_bus_off_fast(c))) return false;
-    state_.board_fault &= ~0x44U;
+        (state_.board_fault & ~idle_board_fault_mask)) return false;
+    for (unsigned c = 0; c < DCU_DEVICE_CAN_BUS_COUNT; ++c) {
+        if (!state_.channels[c].enabled) continue;
+        if (state_.bus_fault[c] || dcu_can_pending(c, DCU_CAN_DEVICE_ANY) || dcu_can_is_bus_off_fast(c)) return false;
+        for (unsigned j = 0; j < bus_device_count_[c]; ++j)
+            if (devices_[devices_on_bus_[c][j]].faulted()) return false;
+    }
+    state_.board_fault &= ~idle_board_fault_mask;
     return true;
 }
 

@@ -52,6 +52,7 @@ struct ProbeCounts {
     uint32_t submitted{}, completed{}, matched{}, expired{};
 };
 ProbeCounts probe_counts();
+bool clear_idle_board_faults();
 bool reset_idle_board(uint64_t boot);
 void select_motor_grant();
 bool request_motor_grant(uint32_t request);

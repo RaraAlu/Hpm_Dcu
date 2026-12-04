@@ -277,6 +277,8 @@ uint16_t dcu_cycle_configure(void)
     cycle_diagnostics.configured_period_ns = runtime.configured ? period_ns : 0;
     if (!runtime.configured)
         return ALSTATUSCODE_DCSYNC0CYCLETIME;
+    /* PREOP 转 SAFEOP 时只尝试一次，先清锁存再发布首份输入。 */
+    motor_control_clear_startup_board_faults();
     motor_control_prepare_input();
     return ALSTATUSCODE_NOERROR;
 }
