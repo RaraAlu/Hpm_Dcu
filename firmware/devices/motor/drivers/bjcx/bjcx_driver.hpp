@@ -18,6 +18,8 @@ public:
     void control_submitted() override { ++counter_; }
     ControlEnable prepare_control_enable(const Command &, CanFrame &) const override;
     void control_enable_submitted() override { enable_ = Enable::AwaitingReply; }
+    bool encode_enable_request(CanFrame &) const override;
+    bool encode_disable_request(CanFrame &) const override;
     bool accept_control_enable_reply(const CanFrame &) override;
     void end_control_session() override;
     bool allow_idle_probe(uint32_t now_ms) override;

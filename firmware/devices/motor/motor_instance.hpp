@@ -59,6 +59,13 @@ public:
     bool protection_latched() const { return state_.feedback.bridge_fault != 0; }
     bool faulted() const { return protection_latched() || state_.feedback.sample.motor_fault; }
     void probe_submitted() { driver_->control_submitted(); }
+    bool requires_explicit_enable() const
+    {
+        return driver_ && driver_->capabilities().requires_explicit_enable;
+    }
+    dcu_can_tx_id_t request_enable(unsigned bus_device_index);
+    dcu_can_tx_id_t revoke_enable(unsigned bus_device_index);
+    bool accept_enable_reply(const CanFrame &frame) { return driver_ && driver_->accept_control_enable_reply(frame); }
     bool allow_idle_probe(uint32_t now) { return driver_ && driver_->allow_idle_probe(now); }
     bool consume_probe(const CanFrame &frame);
     const Command &effective_control() const {
@@ -72,7 +79,7 @@ public:
     void control_enable_submitted(dcu_can_tx_id_t id);
     bool accept_control_enable_reply(const CanFrame &frame)
     {
-        return active() && driver_->accept_control_enable_reply(frame);
+        return active() && accept_enable_reply(frame);
     }
     bool finish_tx(const dcu_can_tx_event_t &event);
     void record_tx_drop() { ++history_.tx_drop_count; }

@@ -66,7 +66,6 @@ sdk_src(
     production_boot.c
     production_init.cpp
     gateway/gateway_application.cpp
-    gateway/motor_grant.cpp
     gateway/gateway_publication.cpp
     gateway/can/raw_layout.cpp
     gateway/can/can_bus_scheduler.cpp
@@ -97,6 +96,6 @@ option(CONFIG_PDO_PHASE_TRACE "Trace PDO phase boundaries by command sequence" O
 if(CONFIG_PDO_PHASE_TRACE)
     sdk_compile_definitions(-DCONFIG_PDO_PHASE_TRACE=1)
 endif()
-sdk_src(runtime/ethercat_can_task.c)
+sdk_src(runtime/ethercat_can_task.c runtime/motor_grant.cpp)
 include(runtime/hpm_freertos_context.cmake)
 sdk_app_src(main.c)

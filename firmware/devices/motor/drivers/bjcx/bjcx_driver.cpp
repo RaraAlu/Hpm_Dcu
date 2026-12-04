@@ -32,6 +32,7 @@ bool BjcxMotorDriver::configure(uint16_t can_id, uint16_t period_ms, uint16_t ti
     valid_fields_ = 0;
     capabilities_.feedback_fields = status_fields;
     capabilities_.control_modes = cyclic_mit ? mode_bit(ControlMode::Impedance) : 0;
+    capabilities_.requires_explicit_enable = cyclic_mit;
     return true;
 }
 
@@ -41,9 +42,18 @@ ControlEnable BjcxMotorDriver::prepare_control_enable(const Command &command, Ca
     if (!cyclic_mit_ || enable_ == Enable::Enabled || command.mode != ControlMode::Impedance ||
         impedance_without_effort(command))
         return ControlEnable::NotNeeded;
-    // configure() has already validated the joint ID.
-    bjcx::encode_enable(can_id_, true, frame);
+    encode_enable_request(frame); // configure() validated the ID; the checks above require Disabled.
     return ControlEnable::Request;
+}
+
+bool BjcxMotorDriver::encode_enable_request(CanFrame &frame) const
+{
+    return cyclic_mit_ && enable_ == Enable::Disabled && bjcx::encode_enable(can_id_, true, frame);
+}
+
+bool BjcxMotorDriver::encode_disable_request(CanFrame &frame) const
+{
+    return cyclic_mit_ && bjcx::encode_enable(can_id_, false, frame);
 }
 
 bool BjcxMotorDriver::accept_control_enable_reply(const CanFrame &frame)

@@ -326,8 +326,9 @@ bool GatewayApplication::apply_profile_policy(uint32_t profile, uint32_t base, u
 
 void GatewayApplication::revoke_business()
 {
-    if (grant_.enabled && state_.seen_cycle) revoke_motor_grant(GrantReason::Expired);
     stop_all(0);
+    if (grant_.enabled && (state_.seen_cycle || grant_.enable_sent || grant_.probing_start))
+        revoke_motor_grant(GrantReason::Expired);
     transactions_.reset_session(RESULT_STATE);
     raw_.reset_session();
     state_.owner = OWNER_NONE;
@@ -384,6 +385,7 @@ void GatewayApplication::operational(bool op)
         raw_.discard_frames();
         startup_.invalidate(DCU_GATEWAY_REASON_MASTER_TIMEOUT, dcu_time_now_ms());
     } else if (op && !state_.operational) {
+        grant_.enable_failed = grant_.heartbeat_seen = false;
         layout_.running = false;
         layout_.started = true;
         const auto next = next_layout(PDO_ENTER_OP);
@@ -474,6 +476,10 @@ DCU_FAST_CODE bool GatewayApplication::accept_candidate(const CycleCommand &cand
                 state_.board_command = b;
                 state_.last_command_ms = now;
             } else if (state_.seen_cycle) return false;
+            else if (b.sequence && (!grant_.heartbeat_seen || newer(b.sequence, state_.last_cycle))) {
+                grant_.heartbeat_seen = true;
+                grant_.heartbeat_ms = now;
+            } else return false;
             state_.last_cycle = b.sequence;
             return false;
         }
@@ -847,7 +853,10 @@ DCU_FAST_CODE void GatewayApplication::collect_tx_events(unsigned c, unsigned bu
                 probe.completed = event.status == DCU_CAN_TX_COMPLETED && event.eof.valid;
                 if (probe.completed) ++grant_.counts.completed;
                 probe.eof_tick = event.eof.tick;
-                if (!probe.completed) probe.awaiting = probe.seen = false;
+                if (!probe.completed) {
+                    probe.awaiting = probe.seen = false;
+                    if (grant_.probing_start) grant_.enable_failed = true;
+                }
                 break;
             }
             if (!devices_[a].finish_tx(event)) continue;
@@ -924,6 +933,12 @@ DCU_FAST_CODE void GatewayApplication::submit_cyclic_batches(unsigned buses, uin
                 break;
             }
             if (enable == motor::ControlEnable::Request) {
+                // 生产会话只能在探活阶段使能，运行中丢失使能状态不得自动重启。
+                if (grant_.enabled) {
+                    device.stop(8);
+                    count = 0;
+                    break;
+                }
                 // Budget both exchanges; only the enable is submitted in this batch for this axis.
                 costs[c][count] = 2U * frame_us(c, enable_frame.dlc);
                 total_cost += costs[c][count];

@@ -3,6 +3,7 @@
 #include "cycle_config.h"
 #include "motor_driver_binding.hpp"
 #include "motor_limits.hpp"
+#include "realtime_port.h"
 #include <climits>
 
 namespace dcu::motor {
@@ -128,6 +129,26 @@ void MotorInstance::abort_neutral_mit(uint16_t fault)
 bool MotorInstance::preview_control(const Command &command, CanFrame &frame) const
 {
     return driver_ && driver_->encode(command, frame) == Result::Ok;
+}
+
+dcu_can_tx_id_t MotorInstance::request_enable(unsigned bus_device_index)
+{
+    CanFrame frame{};
+    if (!driver_ || active() || protection_latched() || dcu_tx_inhibited() ||
+        !driver_->encode_enable_request(frame)) return 0;
+    const auto id = dcu_can_submit(bus_, bus_device_index, &frame);
+    if (id) driver_->control_enable_submitted();
+    return id;
+}
+
+dcu_can_tx_id_t MotorInstance::revoke_enable(unsigned bus_device_index)
+{
+    if (!driver_) return 0;
+    // End the local session even when the bus cannot take the disable request.
+    driver_->end_control_session();
+    CanFrame frame{};
+    if (dcu_tx_inhibited() || !driver_->encode_disable_request(frame)) return 0;
+    return dcu_can_submit(bus_, bus_device_index, &frame);
 }
 
 bool MotorInstance::consume_probe(const CanFrame &frame)

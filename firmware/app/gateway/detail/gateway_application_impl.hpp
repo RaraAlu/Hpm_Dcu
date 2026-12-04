@@ -169,6 +169,9 @@ private:
         ProbeCounts counts{};
         uint32_t probing_buses{}, recovery_ms[DCU_DEVICE_CAN_BUS_COUNT]{};
         uint32_t members{}, serial{}, since_ms{}, verified{};
+        uint32_t enable_members{}, enable_sent{}, enable_ack{}, heartbeat_ms{}, enable_start_ms{};
+        uint32_t last_enable_sent{}, last_enable_ack{}, disable_queued{};
+        bool probing_start{}, enable_failed{}, heartbeat_seen{};
         uint32_t pause_sequence{};
         bool quiet{}, pause_acknowledged{};
         bool enabled{};

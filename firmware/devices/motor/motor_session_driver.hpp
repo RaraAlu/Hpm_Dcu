@@ -29,6 +29,8 @@ public:
     virtual void control_submitted() {}
     virtual ControlEnable prepare_control_enable(const Command &, CanFrame &) const { return ControlEnable::NotNeeded; }
     virtual void control_enable_submitted() {}
+    virtual bool encode_enable_request(CanFrame &) const { return false; }
+    virtual bool encode_disable_request(CanFrame &) const { return false; }
     virtual bool accept_control_enable_reply(const CanFrame &) { return false; }
     virtual void end_control_session() {}
     virtual bool allow_idle_probe(uint32_t) { return true; }

@@ -71,6 +71,7 @@ struct Capabilities {
     double torque_constant_Nm_A{};
     bool active_stop_command{};
     bool legacy_parameter_queries{};
+    bool requires_explicit_enable{};
 };
 
 // Wire codec contract. Session-capable drivers also implement MotorSessionDriver.
